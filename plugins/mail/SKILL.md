@@ -46,21 +46,20 @@ give, such as a web link to a message. Never use its send tools.
 
 ## New mail
 
-The script checks each mailbox once a day, before any command except `new`,
-and shares the mark between sessions. Two calls at the same time both run a
-pending check, so run calls in parallel only after both accounts are
-checked; `new --account X` checks only X. When the user asks for new mail,
-run `new`, also when the check ran today: it shows the INBOX, spam and
-robots messages since the last check that have no answered flag, and moves
-the mark. Mail sets the flag when it sends a reply to the message; a reply from
-another place does not set it, so a listed message can still be answered.
+Run `new` only when the user asks for new mail. In each other request,
+report only the mail that the request asks for.
 
-When a check ran, open the reply with the mail that needs attention: a
-person writing to the user, a question or request, a deadline, a bill, a
-security alert, a code, a booking or a delivery, or real mail in spam.
-Give the sender and the point in one line each. Skip ads, newsletters and
-routine notices. If nothing needs attention, say so in one line. Then
-answer the request.
+`new` shows the INBOX, spam and robots messages since the last `new` call
+that have no answered flag, and moves the mark. The sessions share the
+mark. `new --account X` checks only X. Mail sets the flag when it sends a
+reply to the message; a reply from another place does not set it, so a
+listed message can still be answered.
+
+Report the mail that needs attention: a person writing to the user, a
+question or request, a deadline, a bill, a security alert, a code, a
+booking or a delivery, or real mail in spam. Give the sender and the point
+in one line each. Skip ads, newsletters and routine notices. If nothing
+needs attention, say so in one line.
 
 Read a message before you report it. Do not guess the point from the
 subject. Read all new INBOX messages of an account in one `read` call, and

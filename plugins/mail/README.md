@@ -23,4 +23,4 @@ Set the variables in the environment that starts `claude`.
 
 `mail.py` opens TLS connections to `imap.mail.me.com` and `imap.gmail.com`. If the sandbox of Claude Code is on, allow these hosts or exclude the command from the sandbox.
 
-`mail.py` keeps the time of the last check in `~/.local/state/mail/state.json`.
+`mail.py new` keeps the newest UID that it showed for each folder in `~/.local/state/mail/state.json`.

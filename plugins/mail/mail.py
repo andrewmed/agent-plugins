@@ -15,7 +15,6 @@ import os
 import pathlib
 import re
 import sys
-import time
 import uuid
 from email.message import EmailMessage
 
@@ -93,11 +92,6 @@ def save_state(key, value):
     state[key] = value
     STATE.parent.mkdir(parents=True, exist_ok=True)
     STATE.write_text(json.dumps(state, indent=2) + "\n")
-
-
-def checked_today(key):
-    stamp = load_state().get(key)
-    return stamp is not None and datetime.date.fromtimestamp(stamp) == datetime.date.today()
 
 
 def imap_date(value):
@@ -183,11 +177,9 @@ def list_new(conn, name, folder):
 
 
 def new_mail(conn, name):
-    started = int(time.time())
     for folder in ACCOUNTS[name]["new"]:
         print(f"== {name} {folder}")
         list_new(conn, name, folder)
-    save_state(name, started)
 
 
 def fetch_message(conn, folder, uid):
@@ -493,11 +485,6 @@ def main():
             for name in [args.account] if args.account else ACCOUNTS:
                 new_mail(conn_for(name), name)
             return
-        for name in ACCOUNTS:
-            if not checked_today(name):
-                print("== daily new-mail check")
-                new_mail(conn_for(name), name)
-                print("== end of daily check\n")
         args.fn(conn_for(args.account), ACCOUNTS[args.account], args)
 
 

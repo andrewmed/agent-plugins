@@ -31,8 +31,8 @@ check covers two accounts in one sequential run.
    trip. Bodies in `new`, full or none per message with a per-call budget,
    is the variant that removes the read round trip; it stays an option, but
    it needs a raw size limit, a text limit, a budget and a budget order.
-3. **`new` runs the two accounts in parallel threads.** Saves about 2 s once
-   a day. Output must stay grouped per account.
+3. **`new` runs the two accounts in parallel threads.** Saves about 2 s per
+   `new` call. Output must stay grouped per account.
 
 ## Deferred from the Codex review of 2026-10-19
 
