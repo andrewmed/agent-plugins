@@ -17,6 +17,23 @@ export function assistantTexts(jsonl: string): string[] {
   return texts
 }
 
+// The model of the last turn. A continued session keeps it, and its SessionStart input does not have it.
+export function lastModel(jsonl: string): string | undefined {
+  const lines = jsonl.split('\n')
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i]!.includes('"assistant"')) continue
+    let row: any
+    try {
+      row = JSON.parse(lines[i]!)
+    } catch {
+      continue
+    }
+    const model = row.message?.model
+    if (row.type === 'assistant' && !row.isSidechain && typeof model === 'string' && model && model !== '<synthetic>') return model
+  }
+  return undefined
+}
+
 // At Stop the last message can still be missing from the transcript file.
 export function withLast(texts: string[], last: string): string[] {
   return !last || texts.at(-1) === last ? texts : [...texts, last]

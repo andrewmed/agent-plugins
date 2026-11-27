@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { Bridge, HELP_TEXT, Mailbox, jobStepKind, parseVerdict, terminalCommand } from '../server.ts'
+import { Bridge, HELP_TEXT, Mailbox, jobStepKind, parseVerdict, terminalCommand, transcriptModel } from '../server.ts'
 import { TranscriptReader, assistantTexts, bashOutput, commandOutput, withLast, type Entry } from '../transcript.ts'
 import { FOLLOW_LIMIT, LOOP_LIMIT, MAX_POST, assertSendable, attachments, canReply, chunk, isNormalPost, mentionsBot, quote, readFollow, route, safeFileName, sessionName, takeLock, untilStarted, type RouteContext } from '../session.ts'
 import { ApiError, Socket, botUsername, markedSession, provision, sessionLabel, sessionMarker, type Post } from '../mattermost.ts'
@@ -1032,6 +1032,39 @@ describe('Bridge', () => {
       await bridge.connect({}, '/x', 'x')
       await bridge.out
       expect(calls).toEqual([`POST /posts :large_green_circle: Session started on \`${hostname()}\` in \`/x\`, model \`m\``])
+    })
+
+    test('a continued session gets the model from its transcript and the context from the input', async () => {
+      const { bridge, calls } = startBridge()
+      const path = join(mkdtempSync(join(tmpdir(), 'mm-start-')), 't.jsonl')
+      const row = (fields: object) => JSON.stringify({ type: 'assistant', ...fields })
+      writeFileSync(path, [row({ message: { model: 'old' } }), row({ message: { model: 'm' } }), row({ message: { model: 'side' }, isSidechain: true }), row({ message: { model: '<synthetic>' } }), ''].join('\n'))
+      await bridge.sessionSettings({ hook_event_name: 'SessionStart', source: 'resume', transcript_path: path, context_tokens: 32874 })
+      await bridge.connect({}, '/x', 'x')
+      await bridge.out
+      expect(calls).toEqual([`POST /posts :large_green_circle: Session started on \`${hostname()}\` in \`/x\`, model \`m\`, context 33k tokens`])
+    })
+
+    test('a continued session with no model in its transcript gets no model and no context', async () => {
+      const { bridge, calls } = startBridge()
+      const path = join(mkdtempSync(join(tmpdir(), 'mm-start-')), 't.jsonl')
+      writeFileSync(path, `${JSON.stringify({ type: 'user', message: { content: 'the "assistant" word' } })}\n`)
+      await bridge.sessionSettings({ hook_event_name: 'SessionStart', source: 'resume', transcript_path: path, context_tokens: 5 })
+      await bridge.sessionSettings({ hook_event_name: 'SessionStart', source: 'resume', transcript_path: join(path, 'absent'), context_tokens: 5 })
+      await bridge.connect({}, '/x', 'x')
+      await bridge.out
+      expect(calls).toEqual([`POST /posts :large_green_circle: Session started on \`${hostname()}\` in \`/x\``])
+    })
+
+    test('the model of a large transcript comes from its end, or from the full file', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'mm-start-'))
+      const row = (type: string, model: string, text = '') => `${JSON.stringify({ type, message: { model, content: text } })}\n`
+      const filler = 'x'.repeat(1_200_000)
+      writeFileSync(join(dir, 'end.jsonl'), row('assistant', 'old') + row('user', '', filler) + row('assistant', 'm'))
+      writeFileSync(join(dir, 'begin.jsonl'), row('assistant', 'm') + row('user', '', filler))
+      expect(await transcriptModel(join(dir, 'end.jsonl'))).toBe('m')
+      expect(await transcriptModel(join(dir, 'begin.jsonl'))).toBe('m')
+      expect(await transcriptModel(join(dir, 'absent.jsonl'))).toBeUndefined()
     })
 
     test('a follow from the state file is in the start post, with no second post', async () => {

@@ -493,3 +493,33 @@ Passed on the fake server:
 Tested: `bun test dev`.
 
 Not tested: a real Claude Code or a real pi, two sessions with the same name on two hosts, Linux. Not tested on the production server.
+
+## Start post of a continued session, 2026-11-26
+
+Claude Code 2.1.332.
+
+Observed on the production server: the start post of a session that started with `claude --continue` had no model.
+
+Measured, interactive `claude` in tmux:
+
+- The `SessionStart` input of `claude` has `source` `startup` and `model`. This is as on 2026-11-11.
+- The `SessionStart` input of `claude --continue` and of `claude --resume <id>` has `source` `resume` and no `model`. It has `transcript_path`, `context_tokens`, `seconds_since_last_response`, `prompt_cache_likely_expired` and `estimated_cache_write_usd`.
+- At that moment the file of `transcript_path` has the rows of the old turns. Each assistant row has `message.model`, `effort` and `message.usage`.
+- `context_tokens` is the sum of `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens` and `output_tokens` of the last assistant row: 2 + 9898 + 22970 + 4 = 32874.
+- A continued session keeps the model of the old session. A session that started with `--model sonnet --effort low` and continued with no option used `claude-sonnet-5-5`, with user settings not loaded.
+- A continued session does not keep the effort level. In the same test the row of the old turn had `effort` `low`, and the row of the new turn had `medium`. Thus the transcript does not give the effort level of the new session.
+- With `claude -p`, the `SessionStart` input has no `model` also for `startup`.
+
+Change: for `source` `resume`, `sessionSettings` in `server.ts` reads the model from the last assistant row of the transcript (`lastModel` in `transcript.ts`) and the used tokens from `context_tokens`. `transcriptModel` reads the last 1 MB of the file, and the full file only if that part has no model. The largest transcript on the host `air` has 35 MB: the read of the full file took 19 ms and 106 MB of memory, the read of the end 1 ms and 2 MB. The start post gets `, model <name>, context <n>k tokens`. The start post has no effort level. The post keeps these values: a later turn does not change them.
+
+Not known to the plugin: a `--model` option at the continued start. The post then shows the model of the old session.
+
+A session that continues a conversation with no assistant row gets no model and no context in the start post. Measured: `/clear`, then `/exit` with no turn, then `claude --continue` continued the empty conversation that `/clear` made.
+
+Method for the hook inputs: the method of the section `Model in the start post, 2026-11-11`, with a hook that also copies the file of `transcript_path`.
+
+Passed on the fake server with a real Claude Code (`--plugin-dir` on the working copy, `--model haiku` only at the first start): the start post with `model` after `claude`, and the start post with `model` and `context 38k tokens` after `claude --continue` and after `claude --resume <id>`.
+
+Tested: `bun test dev`. `jobs.ts` loads in Node after `bun build --target=node`.
+
+Not tested: pi with this change, Linux. Not tested on the production server.

@@ -175,6 +175,7 @@ export abstract class JobSession extends Session {
   protected commandDone: Promise<void> = Promise.resolve()
   protected startPost: { text: string; postId?: string } | undefined
   protected model: string | undefined
+  protected contextTokens: number | undefined
   protected job: JobState | undefined
   private jobPath: string | undefined
   private jobNote = ''
@@ -217,7 +218,8 @@ export abstract class JobSession extends Session {
   protected showStart(): void {
     const start = this.startPost
     if (!start) return
-    const message = `${start.text}${this.model ? `, model \`${this.model}\`` : ''}${this.jobNote}${this.followLine()}`
+    const context = this.contextTokens === undefined ? '' : `, context ${Math.round(this.contextTokens / 1000)}k tokens`
+    const message = `${start.text}${this.model ? `, model \`${this.model}\`` : ''}${context}${this.jobNote}${this.followLine()}`
     this.enqueue(async () => {
       if (!start.postId) start.postId = (await this.post(this.id!.channelId, message))?.id
       else await this.api!.api('PUT', `/posts/${start.postId}/patch`, { message })

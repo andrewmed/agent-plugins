@@ -10,7 +10,7 @@ import { sessionLabel, type Config, type Post, type WsEvent } from './mattermost
 import { HELP_RE, JOB_COMMAND_RE, JOB_HELP, JOB_TICK_MS, JobSession, commandText, tagValue, type CommandResult, type Run } from './jobs.ts'
 import { type StepKind } from './schedule.ts'
 import { RUN_DIR, TOOLS, agentRules, attachments, screenshotRule, errorText, isLive, quote, readConfig, safeName, takeLock, type Lock } from './session.ts'
-import { TranscriptReader, assistantTexts, bashOutput, commandOutput, isInterrupt, withLast, type Entry } from './transcript.ts'
+import { TranscriptReader, assistantTexts, bashOutput, commandOutput, isInterrupt, lastModel, withLast, type Entry } from './transcript.ts'
 
 export const PERMISSION_REPLY_RE = /^\s*(y|yes|n|no)\s+([a-km-z]{5})\s*$/i
 const QUIET_NOTIFICATIONS = new Set(['idle_prompt', 'auth_success', 'permission_prompt', 'elicitation_complete', 'elicitation_response'])
@@ -23,6 +23,7 @@ const COMMAND_OUTPUT_MS = 15_000
 const COMPACT_OUTPUT_MS = 300_000
 const BASH_OUTPUT_MS = 150_000
 const TRANSCRIPT_POLL_MS = 1000
+const MODEL_TAIL_BYTES = 1_000_000
 
 export { Mailbox } from './jobs.ts'
 
@@ -90,6 +91,14 @@ export function agentPid(): number {
     pid = Number(match[1])
   }
   return process.ppid
+}
+
+// A transcript can have tens of megabytes. Its last rows usually have the model, so the full file is read only if they do not.
+export async function transcriptModel(path: string): Promise<string | undefined> {
+  const file = Bun.file(path)
+  const start = Math.max(0, file.size - MODEL_TAIL_BYTES)
+  const model = lastModel(await file.slice(start).text().catch(() => ''))
+  return model ?? (start > 0 ? lastModel(await file.text().catch(() => '')) : undefined)
 }
 
 function log(line: string): void {
@@ -176,9 +185,18 @@ export class Bridge extends JobSession {
   }
 
   // The SessionStart input, which has the model, can come after the start post, so the start post gets the model by an edit.
-  sessionSettings(input: any): void {
-    if (this.model || input.hook_event_name !== 'SessionStart' || !input.model) return
-    this.model = String(input.model)
+  // The input of a continued session has no model, but it has the transcript of the old turns and context_tokens.
+  async sessionSettings(input: any): Promise<void> {
+    if (this.model || input.hook_event_name !== 'SessionStart') return
+    const continued = input.source === 'resume' && input.transcript_path
+    const model = input.model
+      ? String(input.model)
+      : continued
+        ? await transcriptModel(String(input.transcript_path))
+        : undefined
+    if (!model || this.model) return
+    this.model = model
+    if (continued && typeof input.context_tokens === 'number') this.contextTokens = input.context_tokens
     this.showStart()
   }
 
@@ -531,7 +549,7 @@ function serveHooks(path: string, bridge: Bridge): void {
       const route = new URL(req.url).pathname
       const input = await req.json().catch(() => ({}))
       if (input.transcript_path) bridge.transcriptPath = String(input.transcript_path)
-      bridge.sessionSettings(input)
+      void bridge.sessionSettings(input)
       if (route === '/hook') {
         bridge.onHook(input)
         return new Response('')
