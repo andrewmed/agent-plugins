@@ -406,18 +406,30 @@ export function sentProto(B: any, db: DatabaseSync, id?: string) {
   return row ? B.proto.Message.decode(row.proto) : undefined
 }
 
+// The two Baileys functions do not throw: after a failed fetch they give the version of the library
+// with isLatest false, and WhatsApp refuses that version with close code 405.
+export async function clientVersion(B: any, limitMs = VERSION_LIMIT_MS) {
+  let error: any
+  for (const fetchVersion of [B.fetchLatestBaileysVersion, B.fetchLatestWaWebVersion]) {
+    const r: any = await Promise.race([fetchVersion(), sleep(limitMs)]).catch(e => ({ error: e }))
+    if (r?.isLatest) return r.version
+    error = r ? r.error : { message: `no answer in ${limitMs / 1000} s` }
+  }
+  const cause = error?.cause?.code ?? error?.cause?.message
+  throw new Error(`cannot get the WhatsApp Web version from raw.githubusercontent.com or web.whatsapp.com (${error?.message ?? error}${cause ? `: ${cause}` : ''})`)
+}
+
 export async function connect(p: Paths, db: DatabaseSync, link?: { phone?: string, onCode: (code: string) => void, onQr: (qr: string) => void }) {
   const B: any = await import('@whiskeysockets/baileys')
   const auth = await B.useMultiFileAuthState(p.auth)
   const linked = !!auth.state.creds.account
   if (!linked && !link) throw new NeedLink(`not linked. The user must run "node ${path.join(HERE, 'wa.ts')} link" in a terminal for a QR code, or with "--phone NUMBER" for a pairing code`)
   if (linked && link) fail(`already linked. To link again, delete ${p.auth}, then run link`)
-  const version = await Promise.race([B.fetchLatestBaileysVersion().then((r: any) => r.version), sleep(VERSION_LIMIT_MS)])
-    .catch(() => undefined)
+  const version = await clientVersion(B)
   const state: any = { pending: false, pendingAt: 0, lastHistory: 0, closed: null, error: null, history: null }
   for (let attempt = 0; attempt < 2; attempt++) {
     const sock = B.makeWASocket({
-      ...(version ? { version } : {}),
+      version,
       auth: auth.state,
       logger: SILENT,
       browser: B.Browsers.macOS('Chrome'),

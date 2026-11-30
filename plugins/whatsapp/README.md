@@ -60,7 +60,7 @@ Delete the folder to remove all of it.
 
 ## Network
 
-`wa.ts` connects to `web.whatsapp.com` and `mmg.whatsapp.net`, and gets the current WhatsApp Web version from `raw.githubusercontent.com`. The module install also needs `registry.npmjs.org`. A read with `--offline` needs no network. If the sandbox of Claude Code is on, allow these hosts or exclude the command. In pi, the agent tells you which host a sandbox blocks.
+`wa.ts` connects to `web.whatsapp.com` and `mmg.whatsapp.net`, and gets the current WhatsApp Web version from `raw.githubusercontent.com`, or from `web.whatsapp.com` when that fetch fails. The module install also needs `registry.npmjs.org`. A read with `--offline` needs no network. If the sandbox of Claude Code is on, allow these hosts or exclude the command. In pi, the agent tells you which host a sandbox blocks.
 
 ## Risks
 

@@ -60,3 +60,17 @@ Method: `HOME=<temporary folder> node wa.ts link`, with no scan. No device was l
 - With `node_modules/qrcode-terminal` removed, `link` ran `npm ci` (71 packages, 2 s) and then printed the first QR code.
 
 Not tested: a scan with a phone, the 515 restart after a scan, the QR code in an SSH terminal and with a light theme. These need the phone of the user.
+
+## Close code 405 after a failed version fetch, 2026-11-30
+
+Node 26.13.1 on macOS, Baileys 7.0.0-rc13.
+
+Report: on 2026-11-30 at about 09:01, `wa.ts search` in a different session gave `sync: failed (WhatsApp refused the client version (405))`. At 09:55 the same command in that session gave `sync: complete`. Its fetch of `raw.githubusercontent.com` then took 67 ms. The cause of the failure at 09:01 was not recorded.
+
+- `fetchLatestBaileysVersion()` and `fetchLatestWaWebVersion()` (`lib/Utils/generics.js`) do not throw. After a failed fetch they return the library default version with `isLatest: false` and `error`.
+- `fetchLatestBaileysVersion()` gave `[2, 3000, 1043857760]`, the same as on 2026-11-15. `fetchLatestWaWebVersion()` gave `[2, 3000, 1056547348]` from `https://web.whatsapp.com/sw.js` in 190 ms.
+- With an empty auth folder and `Browsers.macOS('Chrome')`: the two fetched versions gave `qr` after 0.7 s. The library default `[2, 3000, 1035194821]` gave close code 405 after 0.3 s.
+- With the linked account and a `globalThis.fetch` that rejects `raw.githubusercontent.com`: `withSync` gave `complete` in 3 s with the version from `sw.js`. With `sw.js` also rejected: `failed (cannot get the WhatsApp Web version from raw.githubusercontent.com or web.whatsapp.com (fetch failed: ENOTFOUND))` in 0.1 s.
+- The linked account had no complete sync from 2026-11-22 13:39 to 2026-11-30. The first connection after that got `receivedPendingNotifications` after 117 s. Before it, a sync of 20 s and one of 45 s ended with no `receivedPendingNotifications`. The next sync was complete in 6 s.
+
+Not tested: a real failure of the network or of DNS, and a sandbox that blocks one host.

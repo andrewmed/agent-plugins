@@ -168,15 +168,15 @@ The agent does not run `link`. When the credentials are missing or WhatsApp logg
 
 ### Socket options
 
-| Option                     | Value                                                                            | Why                                                                                                                              |
-| -------------------------- | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `markOnlineOnConnect`      | `false`                                                                          | The user does not show as online, and the phone keeps its notifications.                                                         |
-| `syncFullHistory`          | `true`                                                                           | Search is the purpose of the skill. Decision of the user. It is also the Baileys default. It sets `requireFullSync` at the link. |
-| `shouldSyncHistoryMessage` | `() => true`                                                                     | The Baileys default ignores history chunks of type `FULL`.                                                                       |
-| `browser`                  | `Browsers.macOS('Chrome')`                                                       | WhatsApp closes the connection (428) for `Browsers.macOS('Desktop')` (`dev/NOTES.md`).                                           |
-| `getMessage`               | the proto from `sent`, else `undefined`                                          | See below.                                                                                                                       |
-| `logger`                   | `pino({ level: 'silent' })`                                                      | Errors go to stderr from the script.                                                                                             |
-| `version`                  | `fetchLatestBaileysVersion()` with a 10 s limit, else the default of the library | As Hermes does. The default of rc13 gets close code 405 (`dev/NOTES.md`).                                                        |
+| Option                     | Value                                                                                                  | Why                                                                                                                              |
+| -------------------------- | ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
+| `markOnlineOnConnect`      | `false`                                                                                                | The user does not show as online, and the phone keeps its notifications.                                                         |
+| `syncFullHistory`          | `true`                                                                                                 | Search is the purpose of the skill. Decision of the user. It is also the Baileys default. It sets `requireFullSync` at the link. |
+| `shouldSyncHistoryMessage` | `() => true`                                                                                           | The Baileys default ignores history chunks of type `FULL`.                                                                       |
+| `browser`                  | `Browsers.macOS('Chrome')`                                                                             | WhatsApp closes the connection (428) for `Browsers.macOS('Desktop')` (`dev/NOTES.md`).                                           |
+| `getMessage`               | the proto from `sent`, else `undefined`                                                                | See below.                                                                                                                       |
+| `logger`                   | `pino({ level: 'silent' })`                                                                            | Errors go to stderr from the script.                                                                                             |
+| `version`                  | `fetchLatestBaileysVersion()`, else `fetchLatestWaWebVersion()`, each with a 10 s limit, else an error | The default of rc13 gets close code 405 (`dev/NOTES.md`), so `wa.ts` does not connect with it.                                   |
 
 `getMessage` gives a message that this device sent, when a recipient device could not decrypt it and asks for it again. The script keeps the proto of each sent message in `sent`, encoded with `proto.Message.encode`, so the resend has the real text. The lookup uses the message ID only, because the `remoteJid` of the request can be the LID or the phone form of the chat. Hermes returns `{ conversation: '' }`, which resends an empty text. If the process ends after the send and before the proto is stored, `getMessage` has no proto for that message. Baileys calls `getMessage` only on a live connection. A retry request that comes while the script is not connected possibly waits on the server for the next connection. To measure.
 
@@ -266,7 +266,7 @@ Taken:
 - `markOnlineOnConnect: false`, no read receipts.
 - Reconnect after close code 515. Stop on `loggedOut`.
 - The phone form of a LID sender from `remoteJidAlt` and `participantAlt`.
-- The version fetch with a time limit and the library default as fallback.
+- The version fetch with a time limit. Not the library default as fallback: see the `version` row above.
 - A time limit on a send.
 
 Dropped:
