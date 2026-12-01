@@ -1,6 +1,6 @@
 ---
 name: telegram
-description: Search and read the user's Telegram chats, groups and channels through the user's own account, one chat at a time, and send a Telegram message only as a draft that the user approved. Use when a task needs Telegram or tg - "find in Telegram", "what did X write in tg", "search the channel Y for Z", "the address that X sent me in Telegram", "draft a Telegram reply", "send X in tg". This skill never marks messages as read and never searches all chats at once.
+description: Search, read and export the user's Telegram chats, groups and channels through the user's own account, one chat at a time, and send a Telegram message only as a draft that the user approved. Use when a task needs Telegram or tg - "find in Telegram", "what did X write in tg", "search the channel Y for Z", "the address that X sent me in Telegram", "export the chat X to a file", "draft a Telegram reply", "send X in tg". This skill never marks messages as read and never searches all chats at once.
 ---
 
 # Telegram
@@ -11,6 +11,7 @@ description: Search and read the user's Telegram chats, groups and channels thro
 uv run <skill-dir>/tg.py chats [--search TEXT] [--type user|bot|group|channel] [--limit 50]
 uv run <skill-dir>/tg.py search [QUERY] --chat CHAT [--chat CHAT ...] [--since D] [--before D] [--limit 20]
 uv run <skill-dir>/tg.py context CHAT ID [--around 5]
+uv run <skill-dir>/tg.py export CHAT (--since D | --after ID) [--before D] --output FILE
 uv run <skill-dir>/tg.py draft CHAT          the text on stdin
 uv run <skill-dir>/tg.py drafts
 uv run <skill-dir>/tg.py send N
@@ -21,6 +22,28 @@ uv run <skill-dir>/tg.py send N
 The user does not allow a global search (`messages.searchGlobal`), because it resets view counters for the user. Thus `search` needs `--chat`, and the script searches each chat separately. Do not add a global search. Do not search all chats one by one in place of a global search.
 
 Find the chats that fit the request with `chats`. If you cannot tell which chats to search, ask the user. A request for the newest message with no chat is such a case.
+
+## Export
+
+`export` writes the messages of one chat to `FILE`, oldest first, one JSON object in each line. Use it only for a chat that the user names, and only for the period that the request needs. Do not export chats one by one in place of a global search.
+
+- `--since D` starts a new file. The script refuses a `FILE` that has data.
+- `--after ID` appends the messages after message `ID`. To continue a file, give the `id` of its last line.
+- The script reads 100 messages in each request and waits 1 second between requests. Run a long export in the background.
+- When the script stops, it prints `N message(s) to FILE, the last is #ID`. After an error, the error line comes after it. Each message is in the file as soon as the script gets it, so a run that stopped keeps its lines.
+- If Telegram tells the script to wait more than 60 seconds, the script stops with `Telegram error: A wait of N seconds is required`. Continue with `--after` after that time.
+- `FILE` gets the mode 0600. It holds private messages: do not commit it and do not send it to an external service.
+
+The fields of a line:
+
+- `id`, `date` (local time with the UTC offset), `reply_to` (the ID of the message that this message answers).
+- `sender_id`, `sender`: the ID and the display name. In a group, `sender_id` null can be an anonymous admin. Telegram does not give the account of an anonymous admin.
+- `post_author`: the signature of a channel post, or the custom title of an anonymous admin.
+- `forward`: null, or `id`, `name`, `username` and `post` of the source. `post` is the ID of the post in the source channel.
+- `action`: the type of a service message, such as `PinMessage`.
+- `media`: `photo`, `file NAME`, `poll` or a different type. The script does not download media.
+- `text`: the full text, with each text link as Markdown.
+- `urls`: each URL from the text, the web page preview and the buttons.
 
 ## Send
 
@@ -44,7 +67,8 @@ The script has no command that edits, deletes or forwards, on purpose. It does n
 
 - `chats` prints first the line `N chat(s), showing M`, where `N` is a count and not an ID. Then it prints `ID TYPE NAME @username` in the order of the Telegram chat list: pinned chats first, then newest activity. The order does not tell you which chat has the globally newest message. Archived chats have `[archived]`.
 - `CHAT` is an ID from `chats`, an `@username`, `me` for Saved Messages, or a part of the name. If more than one chat matches, the script lists them and stops. Then use the ID.
-- `search` prints `#ID DATE SENDER: TEXT`, newest first. It cuts a long text to a part around the query. Without `QUERY`, it prints the newest messages of the chat. If more messages match than `--limit`, the last line tells you.
+- `search` prints `#ID DATE SENDER: TEXT`, newest first. It cuts a text of more than 300 characters to a part around the query. Without `QUERY`, it prints the newest messages of the chat, each cut to its first 300 characters. If more messages match than `--limit`, the last line tells you.
+- `SENDER` is `me` for a message of the user, and `?` when Telegram gives no display name, such as for an anonymous admin of a group or a deleted account.
 - `context CHAT ID` prints the full text of message `ID` and of the messages around it. The line of message `ID` starts with `>`.
 - Dates are in local time. `--since` and `--before` take `2026-09-01` or an offset such as `7d`, `3w`, `6m`. `--before` does not include that day.
 - For a channel or a supergroup, the header line shows a link. Add `/ID` to it to get the link to a message.

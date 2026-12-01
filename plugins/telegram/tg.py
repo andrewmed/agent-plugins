@@ -2,12 +2,13 @@
 # requires-python = ">=3.10"
 # dependencies = ["telethon==1.45.0", "qrcode==8.2"]
 # ///
-"""Search the Telegram chats of the user's own account, one chat at a time, and send a draft that the user approved."""
+"""Search and export the Telegram chats of the user's own account, one chat at a time, and send a draft that the user approved."""
 
 import argparse
 import asyncio
 import datetime
 import getpass
+import json
 import os
 import re
 import sqlite3
@@ -159,18 +160,24 @@ def sender(message):
     return "me" if message.out else BAD_TEXT.sub("", utils.get_display_name(message.sender)) or "?"
 
 
+def media_kind(message):
+    media = message.media
+    if isinstance(media, types.MessageMediaDocument):
+        file = message.file
+        return f"file {file.name or file.mime_type}" if file else "file"
+    if media and not isinstance(media, types.MessageMediaWebPage):
+        return type(media).__name__.removeprefix("MessageMedia").lower()
+    return None
+
+
 def content(message):
     parts = []
     if message.fwd_from:
         parts.append("[forwarded]")
     if message.action:
         parts.append(f"[{type(message.action).__name__.removeprefix('MessageAction')}]")
-    media = message.media
-    if isinstance(media, types.MessageMediaDocument):
-        file = message.file
-        parts.append(f"[file {file.name or file.mime_type}]" if file else "[file]")
-    elif media and not isinstance(media, types.MessageMediaWebPage):
-        parts.append(f"[{type(media).__name__.removeprefix('MessageMedia').lower()}]")
+    if media_kind(message):
+        parts.append(f"[{media_kind(message)}]")
     if message.text:
         parts.append(message.text)
     return BAD_TEXT.sub("", " ".join(parts))
@@ -185,6 +192,48 @@ def snippet(text, query):
     start = max(0, min(at - SNIPPET // 3, len(text) - SNIPPET))
     end = start + SNIPPET
     return ("…" if start else "") + text[start:end] + ("…" if end < len(text) else "")
+
+
+def clean(text):
+    return BAD_TEXT.sub("", text or "") or None
+
+
+def urls(message):
+    found = [entity.url if isinstance(entity, types.MessageEntityTextUrl) else text
+             for entity, text in message.get_entities_text()
+             if isinstance(entity, (types.MessageEntityTextUrl, types.MessageEntityUrl))]
+    found.append(getattr(getattr(message.media, "webpage", None), "url", None))
+    for row in getattr(message.reply_markup, "rows", None) or []:
+        found += [getattr(button.type, "url", None) for button in row.buttons]
+    return list(dict.fromkeys(filter(None, map(clean, found))))
+
+
+def forward(message):
+    fwd = message.forward
+    if not fwd:
+        return None
+    source = fwd.sender or fwd.chat
+    return {"id": fwd.sender_id or fwd.chat_id, "name": clean(utils.get_display_name(source) or fwd.from_name),
+            "username": username(source), "post": fwd.channel_post}
+
+
+def record(message):
+    action = message.action
+    return {"id": message.id, "date": message.date.astimezone().isoformat(timespec="seconds"),
+            "sender_id": message.sender_id, "sender": clean(utils.get_display_name(message.sender)),
+            "post_author": clean(message.post_author), "reply_to": message.reply_to_msg_id,
+            "forward": forward(message),
+            "action": type(action).__name__.removeprefix("MessageAction") if action else None,
+            "media": clean(media_kind(message)), "text": clean(message.text) or "", "urls": urls(message)}
+
+
+def export_file(path, append):
+    if not append and os.path.exists(path) and os.path.getsize(path):
+        sys.exit(f"{path} has data: give a new file, or continue this one with --after ID")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    os.fchmod(fd, 0o600)
+    # Line buffering: each message is in the file before the next request.
+    return os.fdopen(fd, "a", buffering=1, encoding="utf-8")
 
 
 def open_db():
@@ -366,6 +415,25 @@ async def cmd_context(client, args):
             print(f"    {line}")
 
 
+async def cmd_export(client, args):
+    dialog = find_chat(await client.get_dialogs(), args.chat)
+    before = day(args.before)
+    resume = args.after is not None
+    start = {"min_id": args.after} if resume else {"offset_date": day(args.since)}
+    count, last = 0, args.after
+    with export_file(args.output, resume) as file:
+        print(header(dialog))
+        try:
+            # With no limit, Telethon waits 1 second between requests of 100 messages.
+            async for message in client.iter_messages(peer(dialog), reverse=True, **start):
+                if before and message.date >= before:
+                    break
+                file.write(json.dumps(record(message), ensure_ascii=False) + "\n")
+                count, last = count + 1, message.id
+        finally:
+            print(f"{count} message(s) to {args.output}" + (f", the last is #{last}" if last else ""))
+
+
 async def cmd_draft(client, args):
     if sys.stdin.isatty():
         sys.exit("give the draft text on stdin")
@@ -430,6 +498,15 @@ def main():
     p.add_argument("id", type=int)
     p.add_argument("--around", type=int, default=5)
     p.set_defaults(fn=cmd_context)
+
+    p = sub.add_parser("export", help="write the messages of one chat to a file, one JSON line each, oldest first")
+    p.add_argument("chat", help="ID, @username, me, or a part of the name")
+    start = p.add_mutually_exclusive_group(required=True)
+    start.add_argument("--since", help="start a new file at YYYY-MM-DD or an offset like 7d, 3w, 6m")
+    start.add_argument("--after", type=int, metavar="ID", help="append the messages after message ID")
+    p.add_argument("--before", help="YYYY-MM-DD or an offset like 7d, 3w, 6m")
+    p.add_argument("--output", required=True, metavar="FILE")
+    p.set_defaults(fn=cmd_export)
 
     p = sub.add_parser("draft", help="make a draft for one chat, with the text on stdin")
     p.add_argument("chat", help="ID, @username, me, or a part of the name")

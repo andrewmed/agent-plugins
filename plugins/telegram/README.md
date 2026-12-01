@@ -1,6 +1,6 @@
 # telegram
 
-A plugin for Claude Code and pi with one skill. The skill searches and reads the Telegram chats, groups and channels of the user, one chat at a time. It also makes drafts, and sends a draft after the user approved it. It does not mark messages as read.
+A plugin for Claude Code and pi with one skill. The skill searches and reads the Telegram chats, groups and channels of the user, one chat at a time. It can export the messages of one chat to a file. It also makes drafts, and sends a draft after the user approved it. It does not mark messages as read.
 
 `tg.py` connects with the account of the user, with [Telethon](https://github.com/LonamiWebs/Telethon).
 
@@ -49,6 +49,8 @@ All state is in `~/.local/state/telegram/`, with mode 0700:
 | ----------- | ---------------------------------------------------------------------------------- |
 | `session`   | The API keys and the session, as plain text. They give full access to the account. |
 | `drafts.db` | The drafts and their state. The script keeps no copy of the chats.                 |
+
+`export` writes the messages of one chat to the file that the command gives, with mode 0600. That file is not in this folder.
 
 Delete the folder to remove all of it.
 

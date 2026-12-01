@@ -3,6 +3,10 @@
 # dependencies = ["telethon==1.45.0", "qrcode==8.2"]
 # ///
 import asyncio
+import contextlib
+import datetime
+import io
+import json
 import os
 import sqlite3
 import stat
@@ -13,7 +17,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import tg  # noqa: E402
-from telethon import errors, helpers  # noqa: E402
+from telethon import errors, helpers, utils  # noqa: E402
 from telethon.tl import types  # noqa: E402
 from telethon.tl.types import auth  # noqa: E402
 
@@ -21,12 +25,33 @@ ANN = SimpleNamespace(id=7, is_user=True, name="Ann‮", input_entity="peer of A
                       entity=SimpleNamespace(is_self=False, bot=False, username="ann"))
 
 
+NEWS = types.Channel(id=9, title="News", photo=types.ChatPhotoEmpty(), date=None, username="news", broadcast=True)
+ENTITIES = {1: types.User(id=1, first_name="Bob\u200e"), utils.get_peer_id(NEWS): NEWS}
+CLIENT = tg.new_client(1, "hash")
+
+
+def message(day, text="", **fields):
+    built = types.Message(id=day * 10, peer_id=types.PeerChannel(5), message=text,
+                          date=datetime.datetime(2026, 1, day, 12).astimezone(), **fields)
+    built._finish_init(CLIENT, ENTITIES, None)
+    return built
+
+
 class Client:
-    def __init__(self, error=None, dialogs=(ANN,)):
+    def __init__(self, error=None, dialogs=(ANN,), messages=()):
         self.error, self.dialogs, self.sent, self.state_at_send = error, dialogs, [], None
+        self.messages, self.history = messages, []
 
     async def get_dialogs(self):
         return list(self.dialogs)
+
+    async def iter_messages(self, target, **options):
+        self.history.append((target, options))
+        for item in self.messages:
+            if item.id > options.get("min_id", 0) and item.date >= options.get("offset_date", item.date):
+                yield item
+        if self.error:
+            raise self.error
 
     async def send_message(self, target, text, **options):
         with sqlite3.connect(tg.state_path("drafts.db")) as other:
@@ -69,6 +94,71 @@ class TgTest(unittest.TestCase):
         message = SimpleNamespace(out=False, sender=types.User(id=1, first_name="Bob\x1b[31m\u200e"),
                                   fwd_from=None, action=None, media=None, text="a\x1b[2Jb‮\nc\td")
         self.assertEqual((tg.sender(message), tg.content(message)), ("Bob[31m", "a[2Jb\nc\td"))
+
+    def test_record(self):
+        full = message(
+            2, "see site and a.example/x\x1b", from_id=types.PeerUser(1),
+            entities=[types.MessageEntityTextUrl(4, 4, "https://a.example/1"), types.MessageEntityUrl(13, 11)],
+            media=types.MessageMediaWebPage(types.WebPage(1, "https://a.example/page", "a.example", 0)),
+            reply_markup=types.ReplyInlineMarkup([types.KeyboardInlineButtonRow([
+                types.KeyboardInlineButton("open", types.InlineButtonTypeUrl("https://a.example/button")),
+                types.KeyboardInlineButton("no url", types.InlineButtonTypeCallback(b"1")),
+                types.KeyboardInlineButton("again", types.InlineButtonTypeUrl("https://a.example/1"))])]),
+            reply_to=types.MessageReplyHeader(reply_to_msg_id=3),
+            fwd_from=types.MessageFwdHeader(date=None, from_id=types.PeerChannel(9), channel_post=44))
+        self.assertEqual(tg.record(full), {
+            "id": 20, "date": full.date.isoformat(timespec="seconds"), "sender_id": 1, "sender": "Bob",
+            "post_author": None, "reply_to": 3,
+            "forward": {"id": utils.get_peer_id(NEWS), "name": "News", "username": "news", "post": 44},
+            "action": None, "media": None, "text": "see [site](https://a.example/1) and a.example/x",
+            "urls": ["https://a.example/1", "a.example/x", "https://a.example/page", "https://a.example/button"]})
+        hidden = tg.record(message(3, "a", fwd_from=types.MessageFwdHeader(date=None, from_name="Eve")))
+        self.assertEqual(hidden["forward"], {"id": None, "name": "Eve", "username": None, "post": None})
+        keyboard = types.ReplyKeyboardMarkup([types.KeyboardButtonRow([
+            types.KeyboardButton("plain", types.ButtonTypeDefault()),
+            types.KeyboardButton("app", types.ButtonTypeSimpleWebView("https://a.example/app"))])])
+        anonymous = tg.record(message(4, post_author="Owner", media=types.MessageMediaPhoto(),
+                                      action=types.MessageActionPinMessage(), reply_markup=keyboard))
+        self.assertEqual([anonymous[key] for key in ("sender_id", "sender", "post_author", "action", "media", "text",
+                                                      "urls", "forward")],
+                         [None, None, "Owner", "PinMessage", "photo", "", ["https://a.example/app"], None])
+        self.assertEqual(tg.urls(message(5, reply_markup=types.ReplyKeyboardHide())), [])
+
+    def export(self, client, **options):
+        args = SimpleNamespace(**{"chat": "ann", "since": None, "after": None, "before": None,
+                                  "output": self.out, **options})
+        printed = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(printed):
+                asyncio.run(tg.cmd_export(client, args))
+        finally:
+            self.printed = printed.getvalue().splitlines()
+        with open(self.out, encoding="utf-8") as file:
+            return [json.loads(line)["id"] for line in file]
+
+    def test_export(self):
+        self.out = os.path.join(tempfile.mkdtemp(), "chat.jsonl")
+        messages = [message(day, f"text {day}") for day in (1, 2, 3, 4, 5)]
+        client = Client(messages=messages)
+        self.assertEqual(self.export(client, since="2026-01-02", before="2026-01-04"), [20, 30])
+        self.assertEqual(client.history, [("peer of Ann", {"reverse": True, "offset_date": tg.day("2026-01-02")})])
+        self.assertEqual(self.printed, ["== Ann (user, 7)", f"2 message(s) to {self.out}, the last is #30"])
+        self.assertEqual(stat.S_IMODE(os.stat(self.out).st_mode), 0o600)
+
+        with self.assertRaises(SystemExit):
+            self.export(client, since="2026-01-01")
+        os.chmod(self.out, 0o644)
+        with self.assertRaises(errors.FloodWaitError):
+            self.export(Client(errors.FloodWaitError(None, 300), messages=messages[:4]), after=30)
+        self.assertEqual(self.printed[-1], f"1 message(s) to {self.out}, the last is #40")
+        self.assertEqual(self.export(client, after=40), [20, 30, 40, 50])
+        self.assertEqual(client.history[-1], ("peer of Ann", {"reverse": True, "min_id": 40}))
+        self.assertEqual(stat.S_IMODE(os.stat(self.out).st_mode), 0o600)
+
+        self.assertEqual(self.export(client, after=50), [20, 30, 40, 50])
+        self.assertEqual(self.printed[-1], f"0 message(s) to {self.out}, the last is #50")
+        self.out = os.path.join(tempfile.mkdtemp(), "all.jsonl")
+        self.assertEqual(self.export(client, after=0), [10, 20, 30, 40, 50])
 
     def test_draft_is_fixed(self):
         draft = tg.get_draft(self.db, self.n)
