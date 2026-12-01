@@ -408,15 +408,17 @@ export function sentProto(B: any, db: DatabaseSync, id?: string) {
 
 // The two Baileys functions do not throw: after a failed fetch they give the version of the library
 // with isLatest false, and WhatsApp refuses that version with close code 405.
+// web.whatsapp.com is first: the Baileys repository can give, with isLatest true, an old version that
+// WhatsApp also refuses with close code 405.
 export async function clientVersion(B: any, limitMs = VERSION_LIMIT_MS) {
   let error: any
-  for (const fetchVersion of [B.fetchLatestBaileysVersion, B.fetchLatestWaWebVersion]) {
+  for (const fetchVersion of [B.fetchLatestWaWebVersion, B.fetchLatestBaileysVersion]) {
     const r: any = await Promise.race([fetchVersion(), sleep(limitMs)]).catch(e => ({ error: e }))
     if (r?.isLatest) return r.version
     error = r ? r.error : { message: `no answer in ${limitMs / 1000} s` }
   }
   const cause = error?.cause?.code ?? error?.cause?.message
-  throw new Error(`cannot get the WhatsApp Web version from raw.githubusercontent.com or web.whatsapp.com (${error?.message ?? error}${cause ? `: ${cause}` : ''})`)
+  throw new Error(`cannot get the WhatsApp Web version from web.whatsapp.com or raw.githubusercontent.com (${error?.message ?? error}${cause ? `: ${cause}` : ''})`)
 }
 
 export async function connect(p: Paths, db: DatabaseSync, link?: { phone?: string, onCode: (code: string) => void, onQr: (qr: string) => void }) {

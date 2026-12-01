@@ -74,3 +74,13 @@ Report: on 2026-11-30 at about 09:01, `wa.ts search` in a different session gave
 - The linked account had no complete sync from 2026-11-22 13:39 to 2026-11-30. The first connection after that got `receivedPendingNotifications` after 117 s. Before it, a sync of 20 s and one of 45 s ended with no `receivedPendingNotifications`. The next sync was complete in 6 s.
 
 Not tested: a real failure of the network or of DNS, and a sandbox that blocks one host.
+
+## Close code 405 with the version from the Baileys repository, 2026-12-01
+
+Node 26.13.1 on macOS, Baileys 7.0.0-rc13.
+
+Report: on 2026-12-01 from about 08:15, each `wa.ts` sync in a different session gave `sync: failed (WhatsApp refused the client version (405))`, in about 70 runs. The last complete sync was 2026-11-30 14:23. On 2026-11-30 the same error came at 09:01, and the sync was complete at 09:55 and 12:32.
+
+- `fetchLatestBaileysVersion()` gave `[2, 3000, 1043857760]` with `isLatest: true` in 67 ms, the same version as on 2026-11-15. `fetchLatestWaWebVersion()` gave `[2, 3000, 1056670190]` in 174 ms.
+- With an empty auth folder and `Browsers.macOS('Chrome')`: `[2, 3000, 1043857760]` gave close code 405 ("Connection Failure") after 1.6 s. `[2, 3000, 1056670190]` gave `qr` after 0.5 s.
+- With the linked account, `chats --limit 1` gave `sync: failed (WhatsApp refused the client version (405))` while `clientVersion` used the Baileys repository first.

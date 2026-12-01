@@ -302,15 +302,15 @@ test('clientVersion: a failed fetch of the first source gives the version of the
   const failed = async () => ({ version: library, isLatest: false, error: Object.assign(new Error('fetch failed'), { cause: { code: 'ENOTFOUND' } }) })
   const ok = (version: number[]) => async () => ({ version, isLatest: true })
   let calls = 0
-  const counted = async () => { calls++; return { version: [2, 3000, 3], isLatest: true } }
-  assert.deepEqual(await wa.clientVersion({ fetchLatestBaileysVersion: ok([2, 3000, 2]), fetchLatestWaWebVersion: counted }, 50), [2, 3000, 2])
+  const counted = async () => { calls++; return { version: [2, 3000, 2], isLatest: true } }
+  assert.deepEqual(await wa.clientVersion({ fetchLatestWaWebVersion: ok([2, 3000, 3]), fetchLatestBaileysVersion: counted }, 50), [2, 3000, 3])
   assert.equal(calls, 0)
-  assert.deepEqual(await wa.clientVersion({ fetchLatestBaileysVersion: failed, fetchLatestWaWebVersion: ok([2, 3000, 3]) }, 50), [2, 3000, 3])
+  assert.deepEqual(await wa.clientVersion({ fetchLatestWaWebVersion: failed, fetchLatestBaileysVersion: ok([2, 3000, 2]) }, 50), [2, 3000, 2])
   const slow = () => new Promise(() => {})
-  assert.deepEqual(await wa.clientVersion({ fetchLatestBaileysVersion: slow, fetchLatestWaWebVersion: ok([2, 3000, 3]) }, 50), [2, 3000, 3])
-  await assert.rejects(wa.clientVersion({ fetchLatestBaileysVersion: failed, fetchLatestWaWebVersion: failed }, 50),
-    /cannot get the WhatsApp Web version from raw\.githubusercontent\.com or web\.whatsapp\.com \(fetch failed: ENOTFOUND\)/)
-  await assert.rejects(wa.clientVersion({ fetchLatestBaileysVersion: failed, fetchLatestWaWebVersion: slow }, 50), /\(no answer in 0\.05 s\)/)
+  assert.deepEqual(await wa.clientVersion({ fetchLatestWaWebVersion: slow, fetchLatestBaileysVersion: ok([2, 3000, 2]) }, 50), [2, 3000, 2])
+  await assert.rejects(wa.clientVersion({ fetchLatestWaWebVersion: failed, fetchLatestBaileysVersion: failed }, 50),
+    /cannot get the WhatsApp Web version from web\.whatsapp\.com or raw\.githubusercontent\.com \(fetch failed: ENOTFOUND\)/)
+  await assert.rejects(wa.clientVersion({ fetchLatestWaWebVersion: failed, fetchLatestBaileysVersion: slow }, 50), /\(no answer in 0\.05 s\)/)
 })
 
 test('history chunks: count the chunks, and stop in the event of the last started chunk', () => {
