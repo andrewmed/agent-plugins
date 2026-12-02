@@ -25,6 +25,11 @@ LOGIN_HINT = "the user must run `uv run <skill-dir>/tg.py login` in a terminal"
 SNIPPET = 300
 # Seconds between two downloads of `media`. Telethon has no pause of its own for downloads.
 PAUSE = 1
+# `export --ids` asks for this many IDs in each request, which is the maximum of Telegram.
+CHUNK = 100
+# Seconds between two such requests when a run has more than 3 of them. Telethon uses the same rule
+# for one call with more than 300 IDs, because Telegram answers faster requests with a flood wait.
+IDS_PAUSE = 10
 # Telethon sends a request again after a lost connection, a server error or a short flood wait.
 # The answer to a second copy does not tell if the first copy went out, so `send` makes one attempt.
 # Telethon makes `request_retries + 1` attempts (`helpers.retry_range`).
@@ -220,6 +225,20 @@ def forward(message):
             "username": username(source), "post": fwd.channel_post}
 
 
+def reaction_name(reaction):
+    if isinstance(reaction, types.ReactionEmoji):
+        return clean(reaction.emoticon)
+    if isinstance(reaction, types.ReactionCustomEmoji):
+        # A string, because a JSON reader with 64-bit floats changes a number of this size.
+        return str(reaction.document_id)
+    return type(reaction).__name__.removeprefix("Reaction").lower()
+
+
+def reactions(message):
+    results = getattr(message.reactions, "results", None) or []
+    return [{"emoji": reaction_name(item.reaction), "count": item.count} for item in results]
+
+
 def record(message):
     action = message.action
     return {"id": message.id, "date": message.date.astimezone().isoformat(timespec="seconds"),
@@ -227,7 +246,33 @@ def record(message):
             "post_author": clean(message.post_author), "reply_to": message.reply_to_msg_id,
             "forward": forward(message),
             "action": type(action).__name__.removeprefix("MessageAction") if action else None,
-            "media": clean(media_kind(message)), "text": clean(message.text) or "", "urls": urls(message)}
+            "media": clean(media_kind(message)), "text": clean(message.text) or "", "urls": urls(message),
+            "reactions": reactions(message)}
+
+
+def read_ids(path):
+    try:
+        with open(path, encoding="utf-8") as file:
+            words = [line.strip() for line in file if line.strip()]
+    except (OSError, UnicodeDecodeError) as error:
+        sys.exit(f"{path or 'the file of --ids'}: {error}")
+    bad = [word for word in words if not re.fullmatch(r"[1-9][0-9]{0,9}", word) or int(word) >= 2 ** 31]
+    if bad or not words:
+        sys.exit(f"{path}: want one message ID in each line" + (f", not {bad[0]!r}" if bad else ""))
+    return sorted(set(map(int, words)))
+
+
+async def named(client, target, ids):
+    """Give the messages with these IDs. `ids` is in ascending order, and so is the result."""
+    pause = IDS_PAUSE if len(ids) > 3 * CHUNK else 0
+    # One request for each chunk: an iterator of Telethon over all IDs stops at the first request with no messages.
+    for at in range(0, len(ids), CHUNK):
+        if at:
+            await asyncio.sleep(pause)
+        # Telegram can give the messages in a different order, and can leave out an ID or give None for it.
+        for message in sorted(filter(None, await client.get_messages(target, ids=ids[at:at + CHUNK])),
+                              key=lambda message: message.id):
+            yield message
 
 
 def private_fd(path, flag):
@@ -238,7 +283,7 @@ def private_fd(path, flag):
 
 def export_file(path, append):
     if not append and os.path.exists(path) and os.path.getsize(path):
-        sys.exit(f"{path} has data: give a new file, or continue this one with --after ID")
+        sys.exit(f"{path} has data: give a new file, or continue an export of --since with --after ID")
     # Line buffering: each message is in the file before the next request.
     return os.fdopen(private_fd(path, os.O_APPEND), "a", buffering=1, encoding="utf-8")
 
@@ -455,22 +500,35 @@ async def cmd_context(client, args):
 
 
 async def cmd_export(client, args):
+    by_id = args.ids is not None
+    if by_id and args.before:
+        sys.exit("--before does not go with --ids")
+    ids = read_ids(args.ids) if by_id else []
     dialog = find_chat(await client.get_dialogs(), args.chat)
     before = day(args.before)
     resume = args.after is not None
     start = {"min_id": args.after} if resume else {"offset_date": day(args.since)}
-    count, last = 0, args.after
+    count, last, found, complete = 0, args.after, set(), False
     with export_file(args.output, resume) as file:
         print(header(dialog))
         try:
             # With no limit, Telethon waits 1 second between requests of 100 messages.
-            async for message in client.iter_messages(peer(dialog), reverse=True, **start):
+            source = (named(client, peer(dialog), ids) if by_id
+                      else client.iter_messages(peer(dialog), reverse=True, **start))
+            async for message in source:
                 if before and message.date >= before:
                     break
                 file.write(json.dumps(record(message), ensure_ascii=False) + "\n")
                 count, last = count + 1, message.id
+                if by_id:
+                    found.add(message.id)
+            complete = True
         finally:
             print(f"{count} message(s) to {args.output}" + (f", the last is #{last}" if last else ""))
+            # After a stop, an ID after the last message can be in a request that got no answer.
+            for number in ids:
+                if number not in found and (complete or number < (last or 0)):
+                    print(f"#{number} skipped: no message with this ID")
 
 
 async def cmd_media(client, args):
@@ -563,6 +621,8 @@ def main():
     start = p.add_mutually_exclusive_group(required=True)
     start.add_argument("--since", help="start a new file at YYYY-MM-DD or an offset like 7d, 3w, 6m")
     start.add_argument("--after", type=int, metavar="ID", help="append the messages after message ID")
+    start.add_argument("--ids", metavar="IDS_FILE",
+                       help="start a new file with only the messages that IDS_FILE names, one message ID in each line")
     p.add_argument("--before", help="YYYY-MM-DD or an offset like 7d, 3w, 6m")
     p.add_argument("--output", required=True, metavar="FILE")
     p.set_defaults(fn=cmd_export)

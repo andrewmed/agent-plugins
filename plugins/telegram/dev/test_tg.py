@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import tg  # noqa: E402
@@ -44,9 +45,9 @@ def message(day, text="", **fields):
 
 
 class Client:
-    def __init__(self, error=None, dialogs=(ANN,), messages=()):
+    def __init__(self, error=None, dialogs=(ANN,), messages=(), left_out=(), fails_at=0):
         self.error, self.dialogs, self.sent, self.state_at_send = error, dialogs, [], None
-        self.messages, self.history = messages, []
+        self.messages, self.history, self.left_out, self.fails_at = messages, [], left_out, fails_at
 
     async def get_dialogs(self):
         return list(self.dialogs)
@@ -61,7 +62,10 @@ class Client:
 
     async def get_messages(self, target, ids):
         self.history.append((target, ids))
-        return [item for number in ids for item in self.messages if item.id == number]
+        if self.error and len(self.history) == self.fails_at:
+            raise self.error
+        hits = [next((item for item in self.messages if item.id == number), None) for number in reversed(ids)]
+        return [hit for hit, number in zip(hits, reversed(ids)) if hit or number not in self.left_out]
 
     async def download_media(self, item, file):
         file.write(b"data")
@@ -127,7 +131,18 @@ class TgTest(unittest.TestCase):
             "post_author": None, "reply_to": 3,
             "forward": {"id": utils.get_peer_id(NEWS), "name": "News", "username": "news", "post": 44},
             "action": None, "media": None, "text": "see [site](https://a.example/1) and a.example/x",
-            "urls": ["https://a.example/1", "a.example/x", "https://a.example/page", "https://a.example/button"]})
+            "urls": ["https://a.example/1", "a.example/x", "https://a.example/page", "https://a.example/button"],
+            "reactions": []})
+        counts = [types.ReactionCount(types.ReactionEmoji("👍‎"), 12),
+                  types.ReactionCount(types.ReactionCustomEmoji(2 ** 62 + 1), 3),
+                  types.ReactionCount(types.ReactionPaid(), 2)]
+        for built in (message(6, reactions=types.MessageReactions(counts)),
+                      types.MessageService(60, types.PeerChannel(5), None, types.MessageActionPinMessage(),
+                                           reactions=types.MessageReactions(counts))):
+            self.assertEqual(tg.reactions(built), [{"emoji": "👍", "count": 12},
+                                                   {"emoji": str(2 ** 62 + 1), "count": 3},
+                                                   {"emoji": "paid", "count": 2}])
+        self.assertEqual(tg.record(message(7, reactions=types.MessageReactions([])))["reactions"], [])
         hidden = tg.record(message(3, "a", fwd_from=types.MessageFwdHeader(date=None, from_name="Eve")))
         self.assertEqual(hidden["forward"], {"id": None, "name": "Eve", "username": None, "post": None})
         keyboard = types.ReplyKeyboardMarkup([types.KeyboardButtonRow([
@@ -141,7 +156,7 @@ class TgTest(unittest.TestCase):
         self.assertEqual(tg.urls(message(5, reply_markup=types.ReplyKeyboardHide())), [])
 
     def export(self, client, **options):
-        args = SimpleNamespace(**{"chat": "ann", "since": None, "after": None, "before": None,
+        args = SimpleNamespace(**{"chat": "ann", "since": None, "after": None, "ids": None, "before": None,
                                   "output": self.out, **options})
         printed = io.StringIO()
         try:
@@ -149,6 +164,9 @@ class TgTest(unittest.TestCase):
                 asyncio.run(tg.cmd_export(client, args))
         finally:
             self.printed = printed.getvalue().splitlines()
+        return self.exported()
+
+    def exported(self):
         with open(self.out, encoding="utf-8") as file:
             return [json.loads(line)["id"] for line in file]
 
@@ -175,6 +193,67 @@ class TgTest(unittest.TestCase):
         self.assertEqual(self.printed[-1], f"0 message(s) to {self.out}, the last is #50")
         self.out = os.path.join(tempfile.mkdtemp(), "all.jsonl")
         self.assertEqual(self.export(client, after=0), [10, 20, 30, 40, 50])
+
+    def ids_file(self, text):
+        path = os.path.join(tempfile.mkdtemp(), "ids")
+        with open(path, "w", encoding="utf-8") as file:
+            file.write(text)
+        return path
+
+    @mock.patch.multiple(tg, CHUNK=2, IDS_PAUSE=0)
+    def test_export_ids(self):
+        self.out = os.path.join(tempfile.mkdtemp(), "ids.jsonl")
+        messages = [message(day, f"text {day}") for day in (1, 2, 3, 4, 5)]
+        # The second request gets no messages, and the requests after it must go out.
+        client = Client(messages=messages, left_out=[35, 36])
+        ids = self.ids_file("40\n20\n\n35\n36\n999\n20\n10\n50\n")
+        self.assertEqual(self.export(client, ids=ids), [10, 20, 40, 50])
+        self.assertEqual(client.history, [("peer of Ann", [10, 20]), ("peer of Ann", [35, 36]),
+                                          ("peer of Ann", [40, 50]), ("peer of Ann", [999])])
+        self.assertEqual(self.printed, [
+            "== Ann (user, 7)", f"4 message(s) to {self.out}, the last is #50", "#35 skipped: no message with this ID",
+            "#36 skipped: no message with this ID", "#999 skipped: no message with this ID"])
+        self.assertEqual(stat.S_IMODE(os.stat(self.out).st_mode), 0o600)
+
+        for options in ({"ids": self.ids_file("20\n")}, {"ids": self.ids_file("20\n"), "before": "2026-01-04"},
+                        {"ids": ""}):
+            with self.assertRaises(SystemExit):
+                self.export(client, **options)
+        self.assertEqual(len(client.history), 4)
+
+        self.out = os.path.join(tempfile.mkdtemp(), "stopped.jsonl")
+        stops = Client(errors.FloodWaitError(None, 300), messages=messages, fails_at=2)
+        with self.assertRaises(errors.FloodWaitError):
+            self.export(stops, ids=self.ids_file("5\n30\n40\n45\n"))
+        self.assertEqual(self.printed, ["== Ann (user, 7)", f"1 message(s) to {self.out}, the last is #30",
+                                        "#5 skipped: no message with this ID"])
+        self.assertEqual(self.exported(), [30])
+
+    def test_ids_pause(self):
+        waits = []
+
+        async def sleep(seconds):
+            waits.append(seconds)
+
+        async def run(count):
+            client = Client()
+            found = [item.id async for item in tg.named(client, "peer", list(range(1, count + 1)))]
+            return [len(ids) for target, ids in client.history]
+
+        with mock.patch.object(tg.asyncio, "sleep", sleep):
+            self.assertEqual(asyncio.run(run(300)), [100, 100, 100])
+            self.assertEqual(asyncio.run(run(301)), [100, 100, 100, 1])
+        self.assertEqual(waits, [0, 0, 10, 10, 10])
+
+    def test_read_ids(self):
+        self.assertEqual(tg.read_ids(self.ids_file("3\n1\n 2 \n\n3\n")), [1, 2, 3])
+        self.assertEqual(tg.read_ids(self.ids_file(str(2 ** 31 - 1))), [2 ** 31 - 1])
+        for bad in ("", "\n", "1\nx\n", "-1", "0", "01", "1.5", "#7", "٣", str(2 ** 31), "1,2", "1 2"):
+            with self.assertRaises(SystemExit):
+                tg.read_ids(self.ids_file(bad))
+        for path in (os.path.join(tempfile.mkdtemp(), "none"), ""):
+            with self.assertRaises(SystemExit):
+                tg.read_ids(path)
 
     def media(self, client, ids):
         args = SimpleNamespace(chat="ann", id=ids, output=self.out)

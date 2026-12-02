@@ -12,6 +12,7 @@ uv run <skill-dir>/tg.py chats [--search TEXT] [--type user|bot|group|channel] [
 uv run <skill-dir>/tg.py search [QUERY] --chat CHAT [--chat CHAT ...] [--since D] [--before D] [--limit 20]
 uv run <skill-dir>/tg.py context CHAT ID [--around 5]
 uv run <skill-dir>/tg.py export CHAT (--since D | --after ID) [--before D] --output FILE
+uv run <skill-dir>/tg.py export CHAT --ids IDS_FILE --output FILE
 uv run <skill-dir>/tg.py media CHAT ID [ID ...] --output DIR
 uv run <skill-dir>/tg.py draft CHAT          the text on stdin
 uv run <skill-dir>/tg.py drafts
@@ -30,9 +31,10 @@ Find the chats that fit the request with `chats`. If you cannot tell which chats
 
 - `--since D` starts a new file. The script refuses a `FILE` that has data.
 - `--after ID` appends the messages after message `ID`. To continue a file, give the `id` of its last line.
-- The script reads 100 messages in each request and waits 1 second between requests. Run a long export in the background.
+- `--ids IDS_FILE` starts a new file with only the messages that `IDS_FILE` names, one message ID in each line. Use it to get the messages of a list again, for example for new reaction counts. The script refuses a `FILE` that has data. For an ID that is not in the chat, the script writes no line to `FILE` and prints `#ID skipped: no message with this ID` after the count line. The lines are in the order of the message IDs. With more than 300 IDs, the script waits 10 seconds between requests of 100 IDs. If the script stops, run it again with a new `FILE` and only the IDs after the last ID that it printed, or with all the IDs if it printed `0 message(s)`. After a stop, it prints the `skipped` lines only for the IDs before that last ID. Do not continue such a run with `--after`, which gets all the messages after that ID.
+- With `--since` or `--after`, the script reads 100 messages in each request and waits 1 second between requests. Run a long export in the background.
 - When the script stops, it prints `N message(s) to FILE, the last is #ID`. After an error, the error line comes after it. Each message is in the file as soon as the script gets it, so a run that stopped keeps its lines.
-- If Telegram tells the script to wait more than 60 seconds, the script stops with `Telegram error: A wait of N seconds is required`. Continue with `--after` after that time.
+- If Telegram tells the script to wait more than 60 seconds, the script stops with `Telegram error: A wait of N seconds is required`. After that time, continue an export of `--since` or `--after` with `--after`.
 - `FILE` gets the mode 0600. It holds private messages: do not commit it and do not send it to an external service.
 
 The fields of a line:
@@ -45,6 +47,7 @@ The fields of a line:
 - `media`: `photo`, `file NAME`, `poll` or a different type. `export` does not download media.
 - `text`: the full text, with each text link as Markdown.
 - `urls`: each URL from the text, the web page preview and the buttons.
+- `reactions`: a list of `{"emoji", "count"}`, as Telegram gave it at the time of the export. `emoji` is the emoji, the document ID of a custom emoji as a string, or `paid`. The list is empty when Telegram gave no reactions. A line from before this field came has no `reactions`: the counts of that message are not known. The script does not get who reacted.
 
 ## Media
 
