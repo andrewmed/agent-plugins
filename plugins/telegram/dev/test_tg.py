@@ -28,6 +28,12 @@ ANN = SimpleNamespace(id=7, is_user=True, name="Ann‮", input_entity="peer of A
 NEWS = types.Channel(id=9, title="News", photo=types.ChatPhotoEmpty(), date=None, username="news", broadcast=True)
 ENTITIES = {1: types.User(id=1, first_name="Bob\u200e"), utils.get_peer_id(NEWS): NEWS}
 CLIENT = tg.new_client(1, "hash")
+PHOTO, NO_DATA = (types.Photo(number, 2, b"", None, [types.PhotoSize("x", 1, 1, 4)], 1) for number in (1, 2))
+LIVE = types.Photo(3, 2, b"", None, PHOTO.sizes, 1, video_sizes=[types.VideoSize("v", 1, 1, 4)])
+
+
+def document(mime):
+    return types.MessageMediaDocument(document=types.Document(1, 2, b"", None, mime, 4, 1, []))
 
 
 def message(day, text="", **fields):
@@ -52,6 +58,16 @@ class Client:
                 yield item
         if self.error:
             raise self.error
+
+    async def get_messages(self, target, ids):
+        self.history.append((target, ids))
+        return [item for number in ids for item in self.messages if item.id == number]
+
+    async def download_media(self, item, file):
+        file.write(b"data")
+        if self.error:
+            raise self.error
+        return file if item.photo is not NO_DATA else None
 
     async def send_message(self, target, text, **options):
         with sqlite3.connect(tg.state_path("drafts.db")) as other:
@@ -159,6 +175,47 @@ class TgTest(unittest.TestCase):
         self.assertEqual(self.printed[-1], f"0 message(s) to {self.out}, the last is #50")
         self.out = os.path.join(tempfile.mkdtemp(), "all.jsonl")
         self.assertEqual(self.export(client, after=0), [10, 20, 30, 40, 50])
+
+    def media(self, client, ids):
+        args = SimpleNamespace(chat="ann", id=ids, output=self.out)
+        printed = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(printed):
+                asyncio.run(tg.cmd_media(client, args))
+        finally:
+            self.printed = printed.getvalue().splitlines()
+
+    def test_media(self):
+        tg.PAUSE = 0
+        self.out = os.path.join(tempfile.mkdtemp(), "media")
+        page = types.WebPage(1, "https://a.example/page", "a.example", 0, photo=PHOTO)
+        client = Client(messages=[
+            message(1, media=types.MessageMediaPhoto(photo=PHOTO)), message(2, media=document("image/png")),
+            message(3, media=document("video/mp4")), message(4, media=types.MessageMediaPhoto(photo=PHOTO, ttl_seconds=5)),
+            message(5, "text"), message(6, media=types.MessageMediaPhoto(photo=NO_DATA)),
+            message(7, media=types.MessageMediaPhoto()), message(8, media=types.MessageMediaWebPage(page)),
+            message(9, media=document("image/x-not-known")), message(11, media=types.MessageMediaPhoto(photo=LIVE))])
+        self.media(client, [999, 10, 20, 30, 40, 50, 60, 70, 80, 90, 110])
+        self.assertEqual(client.history, [("peer of Ann", [999, 10, 20, 30, 40, 50, 60, 70, 80, 90, 110])])
+        self.assertEqual(self.printed, [
+            "== Ann (user, 7)", "#999 skipped: no message with this ID",
+            f"#10 {self.out}/10.jpg", f"#20 {self.out}/20.png", "#30 skipped: file video/mp4",
+            "#40 skipped: media that deletes itself", "#50 skipped: no media", "#60 skipped: the photo has no data",
+            "#70 skipped: the photo has no data", "#80 skipped: no media", f"#90 {self.out}/90",
+            "#110 skipped: a photo with video"])
+        self.assertEqual(sorted(os.listdir(self.out)), ["10.jpg", "20.png", "90"])
+        self.assertEqual(stat.S_IMODE(os.stat(self.out).st_mode), 0o700)
+        for name in os.listdir(self.out):
+            path = os.path.join(self.out, name)
+            with open(path, "rb") as file:
+                self.assertEqual((file.read(), stat.S_IMODE(os.stat(path).st_mode)), (b"data", 0o600))
+
+        os.remove(os.path.join(self.out, "20.png"))
+        client.error = errors.FloodWaitError(None, 300)
+        with self.assertRaises(errors.FloodWaitError):
+            self.media(client, [50, 20, 10])
+        self.assertEqual(self.printed, ["== Ann (user, 7)", "#50 skipped: no media"])
+        self.assertEqual(sorted(os.listdir(self.out)), ["10.jpg", "90"])
 
     def test_draft_is_fixed(self):
         draft = tg.get_draft(self.db, self.n)

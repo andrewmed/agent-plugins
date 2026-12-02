@@ -9,6 +9,7 @@ import asyncio
 import datetime
 import getpass
 import json
+import mimetypes
 import os
 import re
 import sqlite3
@@ -22,6 +23,8 @@ from telethon.sessions import StringSession
 STATE_DIR = os.path.expanduser("~/.local/state/telegram")
 LOGIN_HINT = "the user must run `uv run <skill-dir>/tg.py login` in a terminal"
 SNIPPET = 300
+# Seconds between two downloads of `media`. Telethon has no pause of its own for downloads.
+PAUSE = 1
 # Telethon sends a request again after a lost connection, a server error or a short flood wait.
 # The answer to a second copy does not tell if the first copy went out, so `send` makes one attempt.
 # Telethon makes `request_retries + 1` attempts (`helpers.retry_range`).
@@ -227,13 +230,49 @@ def record(message):
             "media": clean(media_kind(message)), "text": clean(message.text) or "", "urls": urls(message)}
 
 
+def private_fd(path, flag):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | flag, 0o600)
+    os.fchmod(fd, 0o600)
+    return fd
+
+
 def export_file(path, append):
     if not append and os.path.exists(path) and os.path.getsize(path):
         sys.exit(f"{path} has data: give a new file, or continue this one with --after ID")
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    os.fchmod(fd, 0o600)
     # Line buffering: each message is in the file before the next request.
-    return os.fdopen(fd, "a", buffering=1, encoding="utf-8")
+    return os.fdopen(private_fd(path, os.O_APPEND), "a", buffering=1, encoding="utf-8")
+
+
+def image(message):
+    """Return the file extension of a photo or an image file and None, or None and the cause of the skip."""
+    if not message:
+        return None, "no message with this ID"
+    media = message.media
+    # A download does not tell Telegram that the user opened the media, so the script leaves it.
+    if getattr(media, "ttl_seconds", None):
+        return None, "media that deletes itself"
+    if isinstance(media, types.MessageMediaPhoto):
+        if not message.photo:
+            return None, "the photo has no data"
+        # Telethon downloads the video of such a photo, not the picture.
+        return (None, "a photo with video") if message.photo.video_sizes else (".jpg", None)
+    mime = message.file.mime_type if isinstance(media, types.MessageMediaDocument) and message.file else None
+    if mime and mime.startswith("image/"):
+        return mimetypes.guess_extension(mime) or "", None
+    return None, clean(media_kind(message)) or "no media"
+
+
+async def download(client, message, path):
+    part = path + ".part"
+    try:
+        with os.fdopen(private_fd(part, os.O_TRUNC), "wb") as file:
+            done = await client.download_media(message, file)
+        if done:
+            os.replace(part, path)
+        return bool(done)
+    finally:
+        if os.path.exists(part):
+            os.remove(part)
 
 
 def open_db():
@@ -434,6 +473,26 @@ async def cmd_export(client, args):
             print(f"{count} message(s) to {args.output}" + (f", the last is #{last}" if last else ""))
 
 
+async def cmd_media(client, args):
+    dialog = find_chat(await client.get_dialogs(), args.chat)
+    os.makedirs(args.output, mode=0o700, exist_ok=True)
+    print(header(dialog))
+    downloads = 0
+    # Telegram can leave out an ID that is not valid, so the position in the result does not give the ID.
+    found = {message.id: message for message in await client.get_messages(peer(dialog), ids=args.id) if message}
+    for number in args.id:
+        message = found.get(number)
+        extension, cause = image(message)
+        if not cause:
+            if downloads:
+                await asyncio.sleep(PAUSE)
+            downloads += 1
+            path = os.path.join(args.output, f"{number}{extension}")
+            if not await download(client, message, path):
+                cause = "the photo has no data"
+        print(f"#{number} skipped: {cause}" if cause else f"#{number} {path}", flush=True)
+
+
 async def cmd_draft(client, args):
     if sys.stdin.isatty():
         sys.exit("give the draft text on stdin")
@@ -507,6 +566,12 @@ def main():
     p.add_argument("--before", help="YYYY-MM-DD or an offset like 7d, 3w, 6m")
     p.add_argument("--output", required=True, metavar="FILE")
     p.set_defaults(fn=cmd_export)
+
+    p = sub.add_parser("media", help="download the photo or the image file of each message ID of one chat")
+    p.add_argument("chat", help="ID, @username, me, or a part of the name")
+    p.add_argument("id", type=int, nargs="+")
+    p.add_argument("--output", required=True, metavar="DIR")
+    p.set_defaults(fn=cmd_media)
 
     p = sub.add_parser("draft", help="make a draft for one chat, with the text on stdin")
     p.add_argument("chat", help="ID, @username, me, or a part of the name")
