@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process'
+import { createDecipheriv, createHash, hkdfSync } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -16,6 +17,10 @@ const LOCK_WAIT_MS = 30_000
 const LINK_QUIET_MS = 60_000
 const LINK_LIMIT_MS = 30 * 60_000
 const VERSION_LIMIT_MS = 10_000
+const MEDIA_LIMIT_MS = 60_000
+const MEDIA_MAX_BYTES = 100 * 1024 * 1024
+// The script does not use the URL of a message: its host comes from the sender.
+const MEDIA_HOST = 'mmg.whatsapp.net'
 const SERVER_ACK = 2
 const STATUS_ERROR = 0
 const STUB_REVOKE = 1
@@ -28,6 +33,7 @@ const USAGE = `usage: node wa.ts <command>
   search [QUERY] [--chat CHAT ...] [--since D] [--before D] [--limit 20] [--offline]
   read CHAT [--since D] [--before D] [--limit 20] [--offline]
   context ID [--chat CHAT] [--around 5] [--offline]
+  media CHAT ID [ID ...] --output DIR [--offline]    save the audio file of each voice or audio message
   draft CHAT                    the text on stdin
   drafts [--offline]
   send N
@@ -104,6 +110,14 @@ CREATE TRIGGER IF NOT EXISTS drafts_fixed BEFORE UPDATE OF chat, text ON drafts 
 END;
 CREATE TABLE IF NOT EXISTS sent(id TEXT PRIMARY KEY, chat TEXT NOT NULL, proto BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS sync(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS media(rid INTEGER PRIMARY KEY, mime TEXT, seconds INTEGER, sha256 BLOB NOT NULL,
+  key BLOB NOT NULL, path TEXT NOT NULL);
+CREATE TRIGGER IF NOT EXISTS media_ad AFTER DELETE ON messages BEGIN
+  DELETE FROM media WHERE rid = old.rid;
+END;
+CREATE TRIGGER IF NOT EXISTS media_revoke AFTER UPDATE OF kind ON messages WHEN new.kind = 'deleted' BEGIN
+  DELETE FROM media WHERE rid = new.rid;
+END;
 `
 
 export function openStore(file: string) {
@@ -241,6 +255,25 @@ export function describe(content: any): { kind: string, text: string | null } | 
   return { kind: 'other', text: null }
 }
 
+const bytes = (v: any) => (v instanceof Uint8Array && v.length ? v : null)
+
+// The audio data that a download needs, or null. A view-once message gets no download.
+export function audioOf(content: any) {
+  let m = content
+  for (let i = 0; m && i < 5; i++) {
+    const w = WRAPPERS.find(k => m[k]?.message)
+    if (!w) break
+    if (w.startsWith('viewOnce')) return null
+    m = m[w].message
+  }
+  const a = m?.audioMessage
+  const key = bytes(a?.mediaKey)
+  const sha256 = bytes(a?.fileSha256)
+  // With a path that does not start with "/", the URL can get a different host.
+  if (!key || !sha256 || a.viewOnce || typeof a.directPath !== 'string' || !a.directPath.startsWith('/')) return null
+  return { mime: typeof a.mimetype === 'string' ? a.mimetype : null, seconds: toNum(a.seconds) || null, sha256, key, path: a.directPath }
+}
+
 function expiresAt(msg: any, ts: number) {
   let d = toNum(msg.ephemeralDuration)
   const c = unwrap(msg.message)
@@ -264,6 +297,14 @@ export function putMessage(db: DatabaseSync, msg: any) {
     ON CONFLICT(jid) DO UPDATE SET last_ts = max(coalesce(last_ts, 0), excluded.last_ts)`).run(chat, isGroup ? 1 : 0, ts)
   q(db, `INSERT OR IGNORE INTO messages(chat, id, ts, sender, from_me, text, kind, expires_ts)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(chat, key.id, ts, sender, fromMe ? 1 : 0, d.text, d.kind, expiresAt(msg, ts))
+  const a = audioOf(msg.message)
+  if (a) {
+    // The sender must agree: a later message with the same ID from a different sender must not give its audio to this row.
+    q(db, `INSERT OR IGNORE INTO media(rid, mime, seconds, sha256, key, path)
+      SELECT rid, ?, ?, ?, ?, ? FROM messages
+      WHERE chat = ? AND id = ? AND kind IN ('voice', 'audio') AND from_me = ? AND sender IS ?`)
+      .run(a.mime, a.seconds, a.sha256, a.key, a.path, chat, key.id, fromMe ? 1 : 0, sender)
+  }
   if (sender && msg.pushName) {
     q(db, 'INSERT INTO contacts(jid, notify) VALUES (?, ?) ON CONFLICT(jid) DO UPDATE SET notify = excluded.notify')
       .run(sender, msg.pushName)
@@ -714,6 +755,77 @@ export function contextLines(db: DatabaseSync, id: string, o: any) {
   return [chatHeader(db, t.chat), ...[...before, t, ...after].map((m: any) => `${m.rid === t.rid ? '>' : ' '} ${msgLine(db, m, false)}`)]
 }
 
+const AUDIO_EXT = new Map([
+  ['audio/ogg', '.ogg'], ['audio/mpeg', '.mp3'], ['audio/mp4', '.m4a'], ['audio/aac', '.aac'], ['audio/amr', '.amr'], ['audio/wav', '.wav'],
+])
+
+// Not downloadContentFromMessage of Baileys: its fetch follows a redirect to a different host and has no time limit.
+export async function downloadAudio(x: { key: Uint8Array, path: string }, limitMs = MEDIA_LIMIT_MS): Promise<Buffer> {
+  const r = await fetch(`https://${MEDIA_HOST}${x.path}`, {
+    headers: { Origin: 'https://web.whatsapp.com' }, redirect: 'error', signal: AbortSignal.timeout(limitMs),
+  })
+  if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status}`), { status: r.status })
+  const chunks: Uint8Array[] = []
+  let size = 0
+  // The path comes from the sender and can be that of a large file.
+  for await (const chunk of r.body as any) {
+    size += chunk.length
+    if (size > MEDIA_MAX_BYTES) throw new Error(`the file is larger than ${MEDIA_MAX_BYTES / 1024 / 1024} MB`)
+    chunks.push(chunk)
+  }
+  const file = Buffer.concat(chunks)
+  // The keys of getMediaKeys of Baileys. The last 10 bytes of the file are a MAC: mediaLines checks the SHA-256 of the result.
+  const keys = Buffer.from(hkdfSync('sha256', x.key, Buffer.alloc(0), 'WhatsApp Audio Keys', 112))
+  const aes = createDecipheriv('aes-256-cbc', keys.subarray(16, 48), keys.subarray(0, 16))
+  return Buffer.concat([aes.update(file.subarray(0, -10)), aes.final()])
+}
+
+async function saveAudio(m: any, file: string, download: typeof downloadAudio) {
+  const data = await download(m)
+  if (!createHash('sha256').update(data).digest().equals(Buffer.from(m.sha256))) throw new Error('the file does not agree with its hash')
+  // "wx" does not follow a symbolic link and does not change a file that is there.
+  const fd = fs.openSync(file, 'wx', 0o600)
+  try {
+    fs.writeFileSync(fd, data)
+  } catch (e) {
+    fs.rmSync(file, { force: true })
+    throw e
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+
+export async function mediaLines(db: DatabaseSync, chatArg: string, ids: string[], dir: string, download = downloadAudio) {
+  const chat = chatOrFail(db, chatArg)
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const lines = [`chat: ${chatLabel(db, chat)}`]
+  let failed = false
+  for (const id of ids) {
+    // openStore deletes the expired messages before the sync, and the sync can bring one more.
+    const m = q(db, `SELECT m.kind, x.* FROM messages m LEFT JOIN media x ON x.rid = m.rid
+      WHERE m.chat = ? AND m.id = ? AND (m.expires_ts IS NULL OR m.expires_ts >= ?)`).get(chat, id, now())
+    const file = path.join(dir, `${id}${AUDIO_EXT.get(String(m?.mime).split(';')[0].trim().toLowerCase()) ?? ''}`)
+    let result = `${file}${m?.seconds ? ` (${m.seconds} s)` : ''}`
+    if (!m) result = 'skipped: this chat has no message with this ID in the store'
+    else if (m.kind !== 'voice' && m.kind !== 'audio') result = `skipped: not a voice or audio message (${clean(m.kind)})`
+    else if (!m.key) result = 'skipped: the store has no media data for this message'
+    // The ID comes from the sender and becomes a file name.
+    else if (!/^[\w-]{1,64}$/.test(id)) result = 'skipped: the ID is not safe as a file name'
+    else if (fs.existsSync(file)) result = `skipped: the file ${file} is there already`
+    else {
+      try {
+        await saveAudio(m, file, download)
+      } catch (e: any) {
+        failed = true
+        const cause = e?.cause?.code ?? e?.cause?.message
+        result = `failed: ${e?.status === 404 || e?.status === 410 ? `the WhatsApp server no longer has the file (HTTP ${e.status})` : `${e?.message}${cause ? `: ${cause}` : ''}`}`
+      }
+    }
+    lines.push(`#${clean(id)} ${result}`)
+  }
+  return { lines, failed }
+}
+
 export function draftLines(db: DatabaseSync, n: number, fresh = false) {
   const d = q(db, 'SELECT * FROM drafts WHERE n = ?').get(n)
   return [
@@ -883,7 +995,7 @@ export async function main(argv: string[]) {
       options: {
         offline: { type: 'boolean' }, search: { type: 'string' }, type: { type: 'string' }, limit: { type: 'string' },
         chat: { type: 'string', multiple: true }, since: { type: 'string' }, before: { type: 'string' },
-        around: { type: 'string' }, phone: { type: 'string' }, help: { type: 'boolean', short: 'h' },
+        around: { type: 'string' }, phone: { type: 'string' }, output: { type: 'string' }, help: { type: 'boolean', short: 'h' },
       },
     })
   } catch (e: any) {
@@ -910,6 +1022,15 @@ export async function main(argv: string[]) {
     case 'context':
       if (args.length !== 1) fail('usage: wa.ts context ID [--chat CHAT] [--around 5]')
       return read(() => contextLines(db, args[0], o))
+    case 'media': {
+      if (args.length < 2 || !o.output) fail('usage: wa.ts media CHAT ID [ID ...] --output DIR')
+      const s = await withSync(p, db, !!o.offline)
+      const r = await mediaLines(db, args[0], args.slice(1), o.output)
+      out([statusLine(db, s.status), ...r.lines])
+      if (r.failed) process.exitCode = 1
+      if (s.needLink) process.exitCode = 2
+      return
+    }
     case 'drafts': return read(() => draftsLines(db))
     case 'draft': {
       if (args.length !== 1) fail('usage: wa.ts draft CHAT, with the text on stdin')

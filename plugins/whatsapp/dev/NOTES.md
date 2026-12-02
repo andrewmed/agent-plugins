@@ -84,3 +84,24 @@ Report: on 2026-12-01 from about 08:15, each `wa.ts` sync in a different session
 - `fetchLatestBaileysVersion()` gave `[2, 3000, 1043857760]` with `isLatest: true` in 67 ms, the same version as on 2026-11-15. `fetchLatestWaWebVersion()` gave `[2, 3000, 1056670190]` in 174 ms.
 - With an empty auth folder and `Browsers.macOS('Chrome')`: `[2, 3000, 1043857760]` gave close code 405 ("Connection Failure") after 1.6 s. `[2, 3000, 1056670190]` gave `qr` after 0.5 s.
 - With the linked account, `chats --limit 1` gave `sync: failed (WhatsApp refused the client version (405))` while `clientVersion` used the Baileys repository first.
+
+## Media download, 2026-12-02
+
+Node 26.13.1 on macOS, Baileys 7.0.0-rc13 source in `node_modules/@whiskeysockets/baileys/lib`. Not measured with a real account.
+
+From the source:
+
+- `downloadContentFromMessage({ mediaKey, directPath, url }, type, opts)` (`Utils/messages-media.js`) makes the URL as `https://<host><directPath>`. The host is `opts.host`, else the host of `url`, else `mmg.whatsapp.net`. The function adds no `/`, so a `directPath` such as `@other.example/x` gives a URL with the host `other.example`. Without `directPath`, it uses `url`.
+- The key for the file comes from `mediaKey` with HKDF and the text `WhatsApp Audio Keys` for the types `audio` and `ptt` (`MEDIA_HKDF_KEY_MAPPING` in `Defaults/index.js`): 16 bytes of IV, 32 bytes of cipher key, 32 bytes of MAC key.
+- `downloadEncryptedContent` decrypts with AES-256-CBC. It decrypts only full blocks of 16 bytes, so it drops the 10 bytes of the MAC at the end, and it does not check the MAC or a hash.
+- `getHttpStream` calls `fetch` with the header `Origin: https://web.whatsapp.com`, with no credentials, no `redirect` option, no time limit and no abort signal. A response that is not `ok` gives a Boom error with `output.statusCode`, and the URL in its message.
+- `sock.updateMediaMessage` (`Socket/messages-send.js`) sends a `server-error` receipt with the original chat JID, `fromMe` and participant, and waits for `messages.media-update` with no time limit.
+- `audioMessage` has `url`, `mimetype`, `fileSha256`, `fileLength`, `seconds`, `ptt`, `mediaKey`, `directPath` and `viewOnce` (`WAProto/WAProto.proto`).
+
+Measured, with no network:
+
+- `downloadMediaMessage` (`Utils/messages.js`) asks for a new upload when `error.status` is 404 or 410. With a `globalThis.fetch` that returns HTTP 410, the error had `status` undefined and `output.statusCode` 410, and `reuploadRequest` was not called. Thus this Baileys version does not ask for a new upload after an HTTP error from `getHttpStream`.
+- `hkdfSync('sha256', key, Buffer.alloc(0), 'WhatsApp Audio Keys', 112)` of Node gave the same 80 bytes as `getMediaKeys(key, 'audio')` of Baileys.
+- Test method in `dev/wa.test.ts`: a `globalThis.fetch` that returns a file encrypted with the keys from `B.getMediaKeys(key, 'audio')`, with a MAC of 10 bytes after it. `wa.downloadAudio` and `B.downloadContentFromMessage` gave the same plain file from it.
+
+Not tested: a download of a real voice message, the response of `mmg.whatsapp.net` to the `fetch` of `wa.ts`, the time that WhatsApp keeps a file, and if a view-once voice message comes to a linked device with its key.

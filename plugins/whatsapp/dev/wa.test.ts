@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
+import crypto from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -518,4 +519,201 @@ test('read CHAT prints the newest messages of one chat', () => {
   assert.deepEqual(run('read', '+34 600 000 001', '--offline').stdout, r.stdout)
   assert.equal(run('read', '--offline').status, 1)
   assert.equal(run('read', DM, '--chat', DM, '--offline').status, 1)
+})
+
+const audio = (o: any = {}) => ({
+  audioMessage: {
+    ptt: true, mimetype: 'audio/ogg; codecs=opus', seconds: 12, mediaKey: Buffer.alloc(32, 1),
+    fileSha256: Buffer.alloc(32, 2), directPath: '/v/t62/abc', url: 'https://other.example/x', ...o,
+  },
+})
+
+test('media data is stored only for a voice or audio message that the script can download, and goes with the message', () => {
+  const { p, db } = store()
+  const old = Math.floor(Date.now() / 1000) - 1000
+  wa.applyEvents(db, {
+    'messages.upsert': {
+      type: 'notify',
+      messages: [
+        msg(LID, 'V1', audio()),
+        msg(DM, 'V2', audio({ ptt: false, mimetype: 'audio/mpeg' })),
+        msg(DM, 'V3', audio()),
+        msg(DM, 'V4', audio()),
+        msg(DM, 'V5', { ephemeralMessage: { message: audio({ contextInfo: { expiration: 60 } }) } }, { ts: old }),
+        msg(DM, 'N1', audio({ viewOnce: true })),
+        msg(DM, 'N2', { viewOnceMessageV2Extension: { message: audio() } }),
+        msg(DM, 'N3', audio({ directPath: '@other.example/x' })),
+        msg(DM, 'N4', audio({ directPath: undefined })),
+        msg(DM, 'N5', audio({ mediaKey: undefined })),
+        msg(DM, 'N6', audio({ fileSha256: undefined })),
+        msg(DM, 'N7', { imageMessage: { mediaKey: Buffer.alloc(32, 1), fileSha256: Buffer.alloc(32, 2), directPath: '/v/t62/abc' } }),
+      ],
+    },
+  })
+  const stored = (d: any = db) => rows(d, 'SELECT m.id FROM media x JOIN messages m ON m.rid = x.rid ORDER BY m.id').map((r: any) => r.id)
+  assert.deepEqual(stored(), ['V1', 'V2', 'V3', 'V4', 'V5'])
+  assert.deepEqual({ ...rows(db, `SELECT x.* FROM media x JOIN messages m ON m.rid = x.rid WHERE m.id = 'V1'`)[0], rid: 0 },
+    { rid: 0, mime: 'audio/ogg; codecs=opus', seconds: 12, sha256: new Uint8Array(32).fill(2), key: new Uint8Array(32).fill(1), path: '/v/t62/abc' })
+  wa.applyEvents(db, {
+    'lid-mapping.update': { lid: LID, pn: DM },
+    'messages.update': [{ key: { remoteJid: DM, id: 'V3' }, update: { message: null, messageStubType: 1 } }],
+    'messages.delete': { keys: [{ remoteJid: DM, id: 'V4' }] },
+  })
+  assert.deepEqual(stored(), ['V1', 'V2', 'V5'])
+  wa.applyEvents(db, { 'messages.upsert': { type: 'append', messages: [msg(DM, 'V3', audio()), msg(DM, 'V2', audio({ directPath: '/new' }))] } })
+  assert.deepEqual(stored(), ['V1', 'V2', 'V5'])
+  assert.equal(rows(db, `SELECT x.path FROM media x JOIN messages m ON m.rid = x.rid WHERE m.id = 'V2'`)[0].path, '/v/t62/abc')
+  db.close()
+  assert.deepEqual(stored(wa.openStore(p.db)), ['V1', 'V2'])
+})
+
+test('media: a repeated event gives the media data to a message that is in the store without it, only from the same sender', () => {
+  const { db } = store()
+  const other = '34600000002@s.whatsapp.net'
+  const first = [msg(DM, 'V1', audio()), msg(GROUP, 'G1', audio(), { participant: DM })]
+  wa.applyEvents(db, { 'messages.upsert': { type: 'notify', messages: first } })
+  db.exec('DELETE FROM media')
+  wa.applyEvents(db, {
+    'messages.upsert': {
+      type: 'notify',
+      messages: [msg(GROUP, 'G1', audio({ directPath: '/other' }), { participant: other }), msg(DM, 'V1', audio({ directPath: '/other' }), { fromMe: true })],
+    },
+  })
+  assert.equal(rows(db, 'SELECT * FROM media').length, 0)
+  wa.applyEvents(db, { 'messaging-history.set': { messages: first } })
+  assert.deepEqual(rows(db, 'SELECT path FROM media').map((r: any) => r.path), ['/v/t62/abc', '/v/t62/abc'])
+})
+
+test('media writes the audio file of each voice or audio message, and gives the cause for each other ID', async () => {
+  const { db } = store()
+  const data = Buffer.from('audio data')
+  const sha = (b: Buffer) => crypto.createHash('sha256').update(b).digest()
+  wa.applyEvents(db, {
+    'messages.upsert': {
+      type: 'notify',
+      messages: [
+        msg(DM, 'V1', audio({ fileSha256: sha(data) })),
+        msg(DM, 'V2', audio({ fileSha256: sha(data), ptt: false, mimetype: 'audio/mpeg', seconds: 0 })),
+        msg(DM, 'V3', audio({ fileSha256: sha(data), mimetype: '../x' })),
+        msg(DM, 'V9', audio({ fileSha256: sha(data), mimetype: 'constructor' })),
+        msg(DM, 'VA', audio({ fileSha256: sha(data) })),
+        msg(DM, 'VB', { ephemeralMessage: { message: audio({ fileSha256: sha(data), contextInfo: { expiration: 60 } }) } }, { ts: Math.floor(Date.now() / 1000) - 1000 }),
+        msg(DM, 'VC', { ephemeralMessage: { message: audio({ fileSha256: sha(data), contextInfo: { expiration: 60 } }) } }, { ts: Math.floor(Date.now() / 1000) }),
+        msg(DM, 'V4', audio()),
+        msg(DM, 'V5', audio({ fileSha256: sha(data), directPath: '/gone' })),
+        msg(DM, 'V6', audio({ fileSha256: sha(data), directPath: '/error' })),
+        msg(DM, 'V7', audio({ fileSha256: sha(data), directPath: '/slow' })),
+        msg(DM, '../V8', audio({ fileSha256: sha(data) })),
+        msg(DM, 'N1', audio({ viewOnce: true })),
+        msg(DM, 'T1', { documentMessage: { fileName: 'a‮.pdf' } }),
+        msg(GROUP, 'G1', audio({ fileSha256: sha(data) }), { participant: DM }),
+      ],
+    },
+  })
+  const top = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-test-'))
+  const dir = path.join(top, 'a', 'b')
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+  fs.symlinkSync(path.join(top, 'target'), path.join(dir, 'VA.ogg'))
+  const asked: string[] = []
+  const download = async (x: any) => {
+    asked.push(x.path)
+    assert.deepEqual(x.key, new Uint8Array(32).fill(1))
+    if (x.path === '/gone') throw Object.assign(new Error('HTTP 410'), { status: 410 })
+    if (x.path === '/error') throw Object.assign(new Error('HTTP 500'), { status: 500 })
+    if (x.path === '/slow') throw new TypeError('fetch failed', { cause: Object.assign(new Error('x'), { code: 'ENOTFOUND' }) })
+    return data
+  }
+  const r = await wa.mediaLines(db, '+34 600 000 001', ['V1', 'V2', 'V3', 'V9', 'VA', 'VB', 'VC', 'V4', 'V5', 'V6', 'V7', '../V8', 'N1', 'T1', 'G1', 'X1'], dir, download)
+  assert.deepEqual(r.lines, [
+    `chat: +34600000001 (+34600000001, ${DM})`,
+    `#V1 ${dir}/V1.ogg (12 s)`,
+    `#V2 ${dir}/V2.mp3`,
+    `#V3 ${dir}/V3 (12 s)`,
+    `#V9 ${dir}/V9 (12 s)`,
+    `#VA failed: EEXIST: file already exists, open '${dir}/VA.ogg'`,
+    '#VB skipped: this chat has no message with this ID in the store',
+    `#VC ${dir}/VC.ogg (12 s)`,
+    '#V4 failed: the file does not agree with its hash',
+    '#V5 failed: the WhatsApp server no longer has the file (HTTP 410)',
+    '#V6 failed: HTTP 500',
+    '#V7 failed: fetch failed: ENOTFOUND',
+    '#../V8 skipped: the ID is not safe as a file name',
+    '#N1 skipped: the store has no media data for this message',
+    '#T1 skipped: not a voice or audio message (document a.pdf)',
+    '#G1 skipped: this chat has no message with this ID in the store',
+    '#X1 skipped: this chat has no message with this ID in the store',
+  ])
+  assert.equal(r.failed, true)
+  assert.deepEqual(asked, [...Array(7).fill('/v/t62/abc'), '/gone', '/error', '/slow'])
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['V1.ogg', 'V2.mp3', 'V3', 'V9', 'VA.ogg', 'VC.ogg'])
+  assert.equal(fs.existsSync(path.join(top, 'target')), false)
+  assert.equal(fs.lstatSync(path.join(dir, 'VA.ogg')).isSymbolicLink(), true)
+  assert.equal(fs.statSync(dir).mode & 0o777, 0o700)
+  for (const name of ['V1.ogg', 'V2.mp3', 'V3', 'V9', 'VC.ogg']) {
+    assert.deepEqual(fs.readFileSync(path.join(dir, name)), data)
+    assert.equal(fs.statSync(path.join(dir, name)).mode & 0o777, 0o600)
+  }
+  fs.writeFileSync(path.join(dir, 'V1.ogg'), 'changed')
+  asked.length = 0
+  const again = await wa.mediaLines(db, DM, ['V1'], dir, download)
+  assert.deepEqual([again.lines[1], again.failed, asked], [`#V1 skipped: the file ${dir}/V1.ogg is there already`, false, []])
+  assert.equal(fs.readFileSync(path.join(dir, 'V1.ogg'), 'utf8'), 'changed')
+  const fresh = path.join(top, 'new')
+  await wa.mediaLines(db, DM, ['X1'], fresh, download)
+  assert.equal(fs.statSync(fresh).mode & 0o777, 0o700)
+  await assert.rejects(wa.mediaLines(db, 'nobody', ['V1'], dir, download), /no chat in the store matches/)
+})
+
+test('media: the download asks the fixed host for the path with no redirect and a time limit, and decrypts the file as Baileys does', async () => {
+  const B: any = await import('@whiskeysockets/baileys')
+  const data = crypto.randomBytes(1000)
+  const key = crypto.randomBytes(32)
+  const keys = await B.getMediaKeys(key, 'audio')
+  const cipher = crypto.createCipheriv('aes-256-cbc', keys.cipherKey, keys.iv)
+  const enc = Buffer.concat([cipher.update(data), cipher.final()])
+  const mac = crypto.createHmac('sha256', keys.macKey).update(keys.iv).update(enc).digest().subarray(0, 10)
+  const realFetch = globalThis.fetch
+  const calls: any[] = []
+  globalThis.fetch = (async (url: any, init: any) => {
+    calls.push([String(url), init.redirect, init.headers.Origin])
+    if (String(url).endsWith('/gone')) return new Response('', { status: 410 })
+    if (String(url).endsWith('/slow')) return new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)))
+    if (String(url).endsWith('/short')) return new Response('123')
+    if (String(url).endsWith('/large')) {
+      return new Response(new ReadableStream({ pull: c => c.enqueue(new Uint8Array(1024 * 1024)) }))
+    }
+    return new Response(Buffer.concat([enc, mac]))
+  }) as any
+  try {
+    assert.deepEqual(await wa.downloadAudio({ key: new Uint8Array(key), path: '/v/t62/abc' }), data)
+    assert.deepEqual(await B.toBuffer(await B.downloadContentFromMessage({ mediaKey: key, directPath: '/v/t62/abc' }, 'audio')), data)
+    await assert.rejects(wa.downloadAudio({ key, path: '/gone' }), (e: any) => e.status === 410 && e.message === 'HTTP 410')
+    await assert.rejects(wa.downloadAudio({ key, path: '/slow' }, 50), /aborted due to timeout/)
+    await assert.rejects(wa.downloadAudio({ key, path: '/short' }))
+    await assert.rejects(wa.downloadAudio({ key, path: '/large' }), /the file is larger than 100 MB/)
+    await assert.rejects(wa.downloadAudio({ key: crypto.randomBytes(32), path: '/v/t62/abc' }))
+    assert.deepEqual(calls.filter((_, i) => i !== 1), ['/v/t62/abc', '/gone', '/slow', '/short', '/large', '/v/t62/abc']
+      .map(x => [`https://mmg.whatsapp.net${x}`, 'error', 'https://web.whatsapp.com']))
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test('media: the command line needs an ID and --output, and prints the sync line, the chat line and one line for each ID', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-test-'))
+  const p = wa.paths(path.join(home, '.local/state/whatsapp'))
+  wa.prepareState(p)
+  const db = wa.openStore(p.db)
+  wa.applyEvents(db, { 'messages.upsert': { type: 'notify', messages: [msg(DM, 'T1', { conversation: 'text' })] } })
+  db.close()
+  const run = (...a: string[]) => spawnSync(process.execPath, [WA, ...a], { env: { ...process.env, HOME: home }, encoding: 'utf8' })
+  const out = path.join(home, 'out')
+  const r = run('media', DM, 'T1', '--output', out, '--offline')
+  assert.deepEqual([r.status, r.stdout.trim().split('\n')], [0, [
+    'sync: off (--offline). Last complete sync: never.',
+    `chat: +34600000001 (+34600000001, ${DM})`,
+    '#T1 skipped: not a voice or audio message (text)',
+  ]])
+  assert.match(run('media', DM, '--output', out, '--offline').stderr, /^error: usage: wa.ts media CHAT ID/)
+  assert.match(run('media', DM, 'T1', '--offline').stderr, /^error: usage: wa.ts media CHAT ID/)
 })

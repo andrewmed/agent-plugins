@@ -146,7 +146,7 @@ Run: `node <skill-dir>/wa.ts <command> ...`.
 All state is in `~/.local/state/whatsapp/`. The script sets `umask 077` at start, and at each start it sets mode 0700 on the folder and on `auth/`, and 0600 on `store.db`.
 
 - `auth/`: the credentials from `useMultiFileAuthState`. They give full access to the WhatsApp account: read all chats and send as the user. The script never deletes `auth/`. To link again, the user deletes it.
-- `store.db`: chats, contacts, messages and drafts. It is plain text on the disk. It holds private messages.
+- `store.db`: chats, contacts, messages and drafts, and since 2026-12-02 the keys of the audio files of voice and audio messages. It is plain text on the disk. It holds private messages.
 - `lock`: see "Lock".
 
 The credentials are not in the keychain, as the `telegram` skill keeps them, because Baileys writes many small key files at each connection. Baileys says that `useMultiFileAuthState` is not for production use. For one user with few connections it is sufficient. The agent never reads `auth/` or `store.db` directly. `SKILL.md` says this.
@@ -214,7 +214,7 @@ Events and what each one does:
 - A revoke (delete for all) removes the text: `text = NULL`, `kind = 'deleted'`. The row stays, so `context` shows that a message was there.
 - Disappearing messages: store `expires_ts` from the message. Each sync deletes the rows where `expires_ts` is in the past.
 - Status and channel messages are filtered before the write, in each event above, by the chat JID (`status@broadcast`, `@broadcast`, `@newsletter`). `shouldIgnoreJid` is not enough, because history events do not go through it.
-- No raw copy of a received message is stored.
+- No raw copy of a received message is stored. Since 2026-12-02 the store has the media data of a voice or audio message: see "Media".
 - LID: a LID (`...@lid`) is an opaque ID, not a phone number. `jid_map` gets the pairs from `lidPnMappings` and `lid-mapping.update`, and from `key.remoteJidAlt` and `key.participantAlt`. The output and `CHAT` use the phone number when the pair is known. A pair that comes after a message also applies to that message, because the map is read at output time.
 
 ### Commands
@@ -226,6 +226,7 @@ wa.ts chats [--search TEXT] [--type user|group] [--limit 50] [--offline]
 wa.ts search [QUERY] [--chat CHAT ...] [--since D] [--before D] [--limit 20] [--offline]
 wa.ts read CHAT [--since D] [--before D] [--limit 20] [--offline]
 wa.ts context ID [--chat CHAT] [--around 5] [--offline]
+wa.ts media CHAT ID [ID ...] --output DIR [--offline]
 wa.ts draft CHAT              text from stdin
 wa.ts drafts [--offline]
 wa.ts send N
@@ -239,6 +240,34 @@ wa.ts link [--phone NUMBER]
 - `CHAT` is a JID, a phone number, or a part of a name. If more than one chat matches, the script lists them and stops.
 - Dates as in `tg.py`: `2026-09-01` or `7d`, `3w`, `6m`. `ts` is in seconds UTC in the store. The output and the date options use local time.
 - Message text in the output: control characters except a newline are removed. A newline in a message becomes `⏎`, so one message is one line. `draft` prints its text with the real newlines, between two marker lines.
+
+### Media
+
+Added 2026-12-02. Not tested with a real account.
+
+Aim: a different session got a voice message as the answer to its question, and `read` gave only `[voice]`. `wa.ts media CHAT ID [ID ...] --output DIR` writes the audio file of each voice or audio message `ID` of one chat to `DIR`. The form is that of `tg.py media`.
+
+- Store: `media(rid PRIMARY KEY, mime, seconds, sha256, key, path)`. `rid` is the row of the message. `putMessage` writes the row from `audioMessage`: `mimetype`, `seconds`, `fileSha256`, `mediaKey` and `directPath`. No other field of the message is stored.
+- `putMessage` writes the row only when the message has none, and only when `from_me` and the sender of the event agree with the stored message. Thus a repeated event gives the row to a message that is in the store without it, and a later message with the same ID from a different group member cannot give its audio to the first message.
+- A trigger deletes the row when its message is deleted, and a second trigger when the message becomes `deleted` (a revoke).
+- No row for a view-once message: a view-once wrapper, or `viewOnce` in `audioMessage`. The sender made it for one view on the phone.
+- No row when `mediaKey`, `fileSha256` or `directPath` is missing, or when `directPath` does not start with `/`.
+- The download is a `fetch` of `https://mmg.whatsapp.net<directPath>` in `wa.ts`, with `redirect: 'error'`, a time limit of 60 s and a size limit of 100 MB for each file. The path comes from the sender and can be that of a large file. It needs no socket and no module, so it runs after the sync, when the lock is free. The script does not use the `url` of the message, because its host comes from the sender. A `directPath` that does not start with `/` can also change the host.
+- Not `downloadContentFromMessage` of Baileys: its `fetch` follows a redirect to a different host, has no time limit and cannot be stopped (`dev/NOTES.md`).
+- Decryption: AES-256-CBC with the keys from HKDF of `mediaKey`, as `getMediaKeys` of Baileys makes them. A test compares the result with that of Baileys. The script does not check the MAC of 10 bytes at the end of the file. It compares the SHA-256 of the decrypted file with `fileSha256` and writes no file when they are different.
+- File: `DIR/<ID>.<extension>` with mode 0600. `DIR` gets mode 0700 when the script makes it. The extension comes from a fixed table of audio types, else there is none. An `ID` that has characters other than letters, digits, `_` and `-` is skipped, because the ID comes from the sender.
+- The script does not change a file that is there. If `DIR/<ID>.<extension>` is there, the `ID` is skipped with no download. The script opens the file with the flag `wx`, which does not follow a symbolic link and fails when the file is there, so two calls at the same time write one file. There is no temporary file: the data is in memory, and after a write error the script removes the file. A process that is killed during the write can leave an incomplete file.
+- `media` does not read a message whose `expires_ts` is in the past. `openStore` deletes the expired messages before the sync, and the sync of the same call can bring one more.
+- Output: one line for each `ID`: `#ID PATH (N s)`, `#ID skipped: CAUSE` or `#ID failed: CAUSE`. A failed download gives exit code 1.
+- The whole file is in memory before the write.
+
+Not in this change:
+
+- A voice message that came to the store before this change has no row. To get it, the script must ask the phone for the history of the chat (`fetchMessageHistory`, see `BACKLOG.md`).
+- When the server no longer has the file (HTTP 404 or 410), the script reports it. Baileys can ask the phone to upload the file again (`sock.updateMediaMessage`). That needs the original message key, which the store does not keep.
+- A message that is in the store under its LID and under its phone number, with media data only in the LID row: `addMap` keeps the phone row, and the media data goes with the LID row. This needs a phone row from before this change, or a phone row from an event that had no usable media data.
+- Images, videos, documents and stickers.
+- A transcript.
 
 ### SKILL.md rules
 
@@ -327,6 +356,10 @@ Dropped:
 5. A short sync on each call, no daemon. A daemon only if test 3 shows lost messages.
 6. `wa.ts fetch CHAT` later. See `BACKLOG.md`.
 
+2026-12-02, by the user:
+
+7. `media` gets the audio file of a voice or audio message. It does not have to get a message that came to the store before this change.
+
 ## Review log
 
 2026-11-15, peer review 1. Accepted: sync completeness, `fetchMessageHistory`, no raw JSON for `getMessage`, the events `messages.update`, `messages.delete`, `lid-mapping.update`, transactions, deleted text removed, disappearing messages, file modes, stale lock, close code 440, filter before write, LID is opaque, literal FTS query, control characters, local reads without the network. Not accepted: remove the version fetch (Hermes and Baileys use it because WhatsApp refuses old client versions); a separate `sync` command (each read syncs by default, `--offline` skips it, so the agent makes one call).
@@ -338,3 +371,5 @@ Dropped:
 2026-11-15, review 4 (history loss at the close), with two peer reviews. Accepted: count the chunks with a wrap of `sock.ev.emit`; flush the event buffer before the close; close in the event of the last started chunk, because the offline queue starts the next node at once; separate counts for each socket after code 515. Not fixed, written as limits: a download longer than 40 s, a close by WhatsApp during a download, the app state sync on the first connection, `ON_DEMAND` chunks (`BACKLOG.md`).
 
 2026-11-16, peer review 5 (QR link). Accepted: an error in the `onQr` callback ends `connect()` with that error; `connect()` closes the socket before it throws an error of a link callback. Not changed: an error in the `onCode` callback, which was there before the QR link.
+
+2026-12-02, peer review 6 (media). Accepted: no overwrite of a file and no write through a symbolic link at `.part`; the media row only for a message with none and from the same sender; no redirect and a time limit that stops the request, thus a `fetch` in `wa.ts` and not that of Baileys; a `Map` for the extension table, because `constructor` as a MIME type gave a file name from `Object.prototype`; the sync line in the command line test; the re-upload of Baileys never starts (`dev/NOTES.md`); the skip text in `SKILL.md` gives examples and not one cause; the README tells the user to delete the audio files separately. Not accepted: a copy of the media row at a LID merge (written as a limit). Second round, accepted: the final file opened with `wx` and no `.part` file, because a rename can replace a file that a second call made; a size limit of 100 MB while the script reads the response; no `media` for a message that expired, because the sync runs after `openStore`. Third round, not accepted: a temporary file with a hard link to the final name (some file systems have no hard links, and the incomplete file after a kill is written as a limit); a second check of `expires_ts` after the download (a file that is saved before the message expires stays on the disk in each case).

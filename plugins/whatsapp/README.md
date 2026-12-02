@@ -1,6 +1,6 @@
 # whatsapp
 
-A plugin for Claude Code and pi with one skill. The skill searches and reads the WhatsApp chats of the user in a local copy. It also makes drafts, and sends a draft after the user approved it.
+A plugin for Claude Code and pi with one skill. The skill searches and reads the WhatsApp chats of the user in a local copy. It can save the audio file of a voice or audio message. It also makes drafts, and sends a draft after the user approved it.
 
 `wa.ts` connects as a linked device of the account of the user, with [Baileys](https://github.com/WhiskeySockets/Baileys), an unofficial WhatsApp Web client. The design and its reasons are in `dev/DESIGN.md`. The measured behavior is in `dev/NOTES.md`.
 
@@ -50,13 +50,15 @@ The rule has an effect also when `node` is allowed. It has no effect in the `byp
 
 All state is in `~/.local/state/whatsapp/`, with mode 0700:
 
-| File       | What it holds                                                               |
-| ---------- | --------------------------------------------------------------------------- |
-| `auth/`    | The credentials of the linked device. They give full access to the account. |
-| `store.db` | The local copy of the chats, and the drafts. It is plain text on the disk.  |
-| `lock.db`  | A lock, so that only one call at a time connects.                           |
+| File       | What it holds                                                                                                                       |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `auth/`    | The credentials of the linked device. They give full access to the account.                                                         |
+| `store.db` | The local copy of the chats, the drafts, and the keys of the audio files of voice and audio messages. It is plain text on the disk. |
+| `lock.db`  | A lock, so that only one call at a time connects.                                                                                   |
 
 Delete the folder to remove all of it.
+
+`media` writes audio files to the folder that the command gives, each with mode 0600. These files are not in the state folder: delete them separately.
 
 ## Network
 
