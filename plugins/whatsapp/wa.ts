@@ -108,7 +108,6 @@ CREATE TABLE IF NOT EXISTS drafts(n INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT
 CREATE TRIGGER IF NOT EXISTS drafts_fixed BEFORE UPDATE OF chat, text ON drafts BEGIN
   SELECT RAISE(ABORT, 'a draft does not change');
 END;
-CREATE TABLE IF NOT EXISTS sent(id TEXT PRIMARY KEY, chat TEXT NOT NULL, proto BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS sync(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS media(rid INTEGER PRIMARY KEY, mime TEXT, seconds INTEGER, sha256 BLOB NOT NULL,
   key BLOB NOT NULL, path TEXT NOT NULL);
@@ -442,11 +441,6 @@ const CLOSE: Record<number, string> = {
 
 const closeText = (code: any) => CLOSE[code] ?? `connection closed (${code ?? 'no code'})`
 
-export function sentProto(B: any, db: DatabaseSync, id?: string) {
-  const row = id && q(db, 'SELECT proto FROM sent WHERE id = ?').get(id)
-  return row ? B.proto.Message.decode(row.proto) : undefined
-}
-
 // The two Baileys functions do not throw: after a failed fetch they give the version of the library
 // with isLatest false, and WhatsApp refuses that version with close code 405.
 // web.whatsapp.com is first: the Baileys repository can give, with isLatest true, an old version that
@@ -480,7 +474,6 @@ export async function connect(p: Paths, db: DatabaseSync, link?: { phone?: strin
       syncFullHistory: true,
       shouldSyncHistoryMessage: () => true,
       shouldIgnoreJid: skipJid,
-      getMessage: async (key: any) => sentProto(B, db, key?.id),
     })
     state.history = { started: 0, emitted: 0, stored: 0, stopAfterChunk: false, stopped: false }
     trackHistory(sock.ev, state.history, () => endSock(sock))
@@ -897,10 +890,7 @@ export async function sendDraft(db: DatabaseSync, n: number, conn: any, ackMs = 
       setState('unknown', e.message)
       return draftLines(db, n)
     }
-    if (msg?.message) {
-      q(db, 'INSERT OR REPLACE INTO sent(id, chat, proto) VALUES (?, ?, ?)').run(id, d.chat, B.proto.Message.encode(msg.message).finish())
-      putMessage(db, msg)
-    }
+    if (msg?.message) putMessage(db, msg)
     const end = Date.now() + ackMs
     while (!ack && Date.now() < end) await sleep(50)
     if (ack === 'ok') setState('sent', null)

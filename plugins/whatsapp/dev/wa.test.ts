@@ -212,10 +212,7 @@ function fakeConn(o: { ack?: string | null, throwSend?: boolean, echo?: (m: any)
       return m
     },
   }
-  const B = {
-    generateMessageIDV2: () => `3EB0TEST${++ids}`,
-    proto: { Message: { encode: (m: any) => ({ finish: () => new TextEncoder().encode(JSON.stringify(m)) }) } },
-  }
+  const B = { generateMessageIDV2: () => `3EB0TEST${++ids}` }
   return { sock, B, calls, state: { pending: true, pendingAt: 0, lastHistory: 0, closed: null, error: null } }
 }
 
@@ -238,7 +235,7 @@ test('send: the socket gets the stored JID, the text and the stored ID; a second
   const d = draft(db, n)
   assert.deepEqual(conn.calls[0], { jid: DM, content: { text: 'line 1\nline 2' }, opts: { messageId: d.message_id } })
   assert.equal(rows(db, 'SELECT * FROM messages WHERE id = ?', d.message_id).length, 1)
-  assert.equal(rows(db, 'SELECT * FROM sent WHERE id = ?', d.message_id).length, 1)
+  assert.equal(rows(db, `SELECT name FROM sqlite_master WHERE name = 'sent'`).length, 0)
   await assert.rejects(wa.sendCommand(p, db, n, async () => fakeConn(), 1000), /has the state sent/)
 })
 
@@ -265,7 +262,11 @@ test('send: an error after sendMessage gives unknown, and the ack listener is re
   const { p, db } = store()
   const n = await draftIn(db)
   const conn = fakeConn()
-  conn.B.proto.Message.encode = () => { throw new Error('disk full') }
+  const send = conn.sock.sendMessage
+  conn.sock.sendMessage = async (...a: any[]) => {
+    await send(...a)
+    return { get message() { throw new Error('disk full') } }
+  }
   await assert.rejects(wa.sendCommand(p, db, n, async () => conn, 1000), /draft \d+: the send state is unknown \(disk full\)/)
   assert.equal(draft(db, n).state, 'unknown')
   assert.equal(conn.sock.ws.listenerCount('CB:ack,class:message'), 0)
@@ -454,7 +455,7 @@ test('two send processes at the same time send one message', async () => {
       console.log('CALLED'); await new Promise(r => setTimeout(r, 300))
       setTimeout(() => ws.emit('CB:ack,class:message', { attrs: { id: o.messageId } }), 5)
       return { key: { remoteJid: jid, id: o.messageId, fromMe: true }, message: { conversation: c.text } } } }
-    const B = { generateMessageIDV2: () => 'ID' + process.pid, proto: { Message: { encode: m => ({ finish: () => new Uint8Array(1) }) } } }
+    const B = { generateMessageIDV2: () => 'ID' + process.pid }
     try { console.log((await wa.sendCommand(p, db, ${n}, async () => ({ sock, B, state: { pending: true, pendingAt: 0, lastHistory: 0 } }), 1000)).join('|')) }
     catch (e) { console.log('ERROR ' + e.message) }`
   const outs = await Promise.all([child(code).done, child(code).done])
@@ -463,13 +464,11 @@ test('two send processes at the same time send one message', async () => {
   assert.equal(outs.filter(o => o.includes('has the state sent')).length, 1)
 })
 
-test('getMessage: the stored proto decodes to the sent message', async () => {
-  const B: any = await import('@whiskeysockets/baileys')
-  const bytes = B.proto.Message.encode({ conversation: 'hi ünïcode' }).finish()
-  const { db } = store()
-  db.prepare('INSERT INTO sent(id, chat, proto) VALUES (?, ?, ?)').run('S1', DM, bytes)
-  assert.equal(wa.sentProto(B, db, 'S1').conversation, 'hi ünïcode')
-  assert.equal(wa.sentProto(B, db, 'S2'), undefined)
+test('connect: the socket options give Baileys no message to send again', () => {
+  const src = fs.readFileSync(WA, 'utf8')
+  const options = /makeWASocket\(\{([\s\S]*?)\n    \}\)/.exec(src)![1]
+  assert.match(options, /shouldIgnoreJid/)
+  assert.doesNotMatch(options, /getMessage/)
 })
 
 test('link: the QR code is a block of half blocks with fixed colors', async () => {

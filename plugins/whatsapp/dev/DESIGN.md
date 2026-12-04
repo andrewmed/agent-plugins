@@ -84,9 +84,8 @@ The rule: the agent sends only a complete draft that the user approved. The text
 3. Refuses a draft whose state is not `draft`.
 4. Connects and syncs. If `node_modules` is missing, it stops and does not install (see "Runtime and dependencies").
 5. Makes the message ID with `generateMessageIDV2`. In one transaction, it stores the ID in the draft and sets the state `sending`. Then it calls `sock.sendMessage(jid, { text }, { messageId })`. No split.
-6. Stores the proto of the message in `sent` (for `getMessage`).
-7. Waits for the server acknowledgement: the node `CB:ack,class:message` on `sock.ws` with the ID. Baileys gives no event for an acknowledgement without an error (`handleBadAck` in `lib/Socket/messages-recv.js`). An acknowledgement without an error gives `sent`. An acknowledgement with an error gives `failed`, with the error code. No acknowledgement in 10 s gives `unknown`. Delivery and read receipts are not waited for.
-8. Prints the state, the recipient and the text that it sent. An error after the state is `sending`, for example a database error, sets `unknown` and says so in the error text.
+6. Waits for the server acknowledgement: the node `CB:ack,class:message` on `sock.ws` with the ID. Baileys gives no event for an acknowledgement without an error (`handleBadAck` in `lib/Socket/messages-recv.js`). An acknowledgement without an error gives `sent`. An acknowledgement with an error gives `failed`, with the error code. No acknowledgement in 10 s gives `unknown`. Delivery and read receipts are not waited for.
+7. Prints the state, the recipient and the text that it sent. An error after the state is `sending`, for example a database error, sets `unknown` and says so in the error text.
 
 Recovery:
 
@@ -174,11 +173,10 @@ The agent does not run `link`. When the credentials are missing or WhatsApp logg
 | `syncFullHistory`          | `true`                                                                                                 | Search is the purpose of the skill. Decision of the user. It is also the Baileys default. It sets `requireFullSync` at the link. |
 | `shouldSyncHistoryMessage` | `() => true`                                                                                           | The Baileys default ignores history chunks of type `FULL`.                                                                       |
 | `browser`                  | `Browsers.macOS('Chrome')`                                                                             | WhatsApp closes the connection (428) for `Browsers.macOS('Desktop')` (`dev/NOTES.md`).                                           |
-| `getMessage`               | the proto from `sent`, else `undefined`                                                                | See below.                                                                                                                       |
 | `logger`                   | `pino({ level: 'silent' })`                                                                            | Errors go to stderr from the script.                                                                                             |
 | `version`                  | `fetchLatestWaWebVersion()`, else `fetchLatestBaileysVersion()`, each with a 10 s limit, else an error | The default of rc13 gets close code 405 (`dev/NOTES.md`). The Baileys repository can also give such a version, so it is second.  |
 
-`getMessage` gives a message that this device sent, when a recipient device could not decrypt it and asks for it again. The script keeps the proto of each sent message in `sent`, encoded with `proto.Message.encode`, so the resend has the real text. The lookup uses the message ID only, because the `remoteJid` of the request can be the LID or the phone form of the chat. Hermes returns `{ conversation: '' }`, which resends an empty text. If the process ends after the send and before the proto is stored, `getMessage` has no proto for that message. Baileys calls `getMessage` only on a live connection. A retry request that comes while the script is not connected possibly waits on the server for the next connection. To measure.
+The script does not set `getMessage`, and it keeps no copy of a sent message for a resend. A device of a recipient that cannot decrypt a message asks for it again with a retry receipt. A retry receipt that comes while the script is not connected waits on the server for the next connection, also the connection of a read. With `getMessage`, Baileys then sends the message again at that connection, with the same ID. When the JID of the device that asks has no device part, `sendMessagesAgain` in `lib/Socket/messages-recv.js` sends it to all the devices of the chat. Baileys keeps its count of resends in memory, so the limit `maxMsgRetryCount` starts from zero at each connection. This is the probable cause of an old message that appeared again in a group, 7 days after its send (2026-12-04). Without `getMessage`, Baileys sends a message again only from its memory, in the connection of the `send`, which closes after the server acknowledgement. A device that asks later does not get the message.
 
 The script never calls `readMessages`, `sendPresenceUpdate` or `chatModify`. It calls `sendMessage` only in `send`.
 
@@ -191,7 +189,6 @@ jid_map(lid PRIMARY KEY, pn)
 messages(rid INTEGER PRIMARY KEY, chat, id, ts, sender, from_me, text, kind, expires_ts, UNIQUE(chat, id))
 messages_fts  FTS5 on text, external content table messages (rid), kept in step with triggers
 drafts(n INTEGER PRIMARY KEY AUTOINCREMENT, chat, text, created_ts, state, state_ts, message_id, error)
-sent(id PRIMARY KEY, chat, proto BLOB)
 sync(key PRIMARY KEY, value)     last complete sync, last attempt, last error
 ```
 
@@ -311,7 +308,7 @@ Dropped:
 | Media download to cache folders at each message         | No media in version 1.                                                           |
 | In-memory queue of 100 messages                         | A persistent store. Hermes loses messages when the queue is full.                |
 | Endless reconnect loop                                  | One connection for each call.                                                    |
-| `getMessage` placeholder                                | The real proto of each sent message. See "Socket options".                       |
+| `getMessage` placeholder                                | No `getMessage`. See "Socket options".                                           |
 | Passkey flow with Playwright                            | See "Risks".                                                                     |
 | Script hash in `/health`                                | No long-running process.                                                         |
 
@@ -334,7 +331,7 @@ Dropped:
   - A stale lock with a dead PID, and with a reused PID.
   - A sync that stops at the 20 s limit is recorded as incomplete.
   - Draft and send, with a fake socket in place of Baileys: an ambiguous `CHAT` stops; an `UPDATE` of a draft text fails; the fake socket gets the stored JID, the exact text and the stored ID; a second `send` is refused; two `send` processes at the same time send once; an error before `sendMessage` keeps `draft`; no acknowledgement in 10 s gives `unknown`; an acknowledgement after that, or the message in a later sync, gives `sent`; a process killed in state `sending` gives `unknown` at the next call; the echo in `messages.upsert` before `sendMessage` returns gives no second row.
-  - `getMessage` returns the stored proto, decoded.
+  - The socket options have no `getMessage`, and the store has no table `sent`.
 - With the real account of the user (only the user can link):
   1. Link and history sync: the `syncType` and `progress` values, the count of chats and messages, the oldest date. Compare three chats with the phone.
   2. Connection time of one sync.
@@ -373,3 +370,5 @@ Dropped:
 2026-11-16, peer review 5 (QR link). Accepted: an error in the `onQr` callback ends `connect()` with that error; `connect()` closes the socket before it throws an error of a link callback. Not changed: an error in the `onCode` callback, which was there before the QR link.
 
 2026-12-02, peer review 6 (media). Accepted: no overwrite of a file and no write through a symbolic link at `.part`; the media row only for a message with none and from the same sender; no redirect and a time limit that stops the request, thus a `fetch` in `wa.ts` and not that of Baileys; a `Map` for the extension table, because `constructor` as a MIME type gave a file name from `Object.prototype`; the sync line in the command line test; the re-upload of Baileys never starts (`dev/NOTES.md`); the skip text in `SKILL.md` gives examples and not one cause; the README tells the user to delete the audio files separately. Not accepted: a copy of the media row at a LID merge (written as a limit). Second round, accepted: the final file opened with `wx` and no `.part` file, because a rename can replace a file that a second call made; a size limit of 100 MB while the script reads the response; no `media` for a message that expired, because the sync runs after `openStore`. Third round, not accepted: a temporary file with a hard link to the final name (some file systems have no hard links, and the incomplete file after a kill is written as a limit); a second check of `expires_ts` after the download (a file that is saved before the message expires stays on the disk in each case).
+
+2026-12-04, resend of an old message. The forecast that draft 3 sent to a group on 2026-11-27 appeared again in that group on 2026-12-04, at the connection of a `draft` command and of later reads. The script gave the stored proto to Baileys through `getMessage` at each connection. Change: no `getMessage`, no table `sent`. A table `sent` from before this change stays in a store, and the script does not read it. Data that agrees with this cause: the `draft` command, which sends nothing, printed 4 "Closing session" texts of libsignal, which come when a session with a device is made again; after the user deleted the extra messages on the phone, the store shows the message of 2026-11-27 as deleted, so an extra message had the ID of that message. Not measured with the real account: the retry receipts of that day, because the session with the link could not run the diagnostic copy of the script.
