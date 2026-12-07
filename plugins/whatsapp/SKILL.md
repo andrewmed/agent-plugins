@@ -5,11 +5,15 @@ description: Search and read the user's WhatsApp chats through the user's own ac
 
 # WhatsApp
 
-`wa.ts` is in the directory of this file. Run it with `node` and its absolute path, as a simple command. `node wa.ts --help` lists the commands.
+`wa.ts` is in the directory of this file. Run it with `node` and its absolute path, as a simple command. `node wa.ts --help` lists the commands. A plugin update changes this directory. If `node` cannot find `wa.ts`, load this skill again for the new path.
 
 ## Store
 
 WhatsApp keeps no history on its servers. The script keeps a local copy: the history that the phone sent at the link, and the messages of each later sync. Each command except `send` syncs first, for up to 20 s, or up to 60 s while a part of the history downloads. `--offline` skips the sync. The first output line gives the state of the sync.
+
+The sync of a read command sends no message to a chat. Do not ask the user before a sync. Do not give `--offline` to prevent a sync. Give `--offline` only after a command of the same task gave `sync: complete`.
+
+If the first line is `sync: incomplete (...)`, the store can be without the newest messages. Run the command again until the line is `sync: complete`, at most 10 times. After some days with no sync, more than one run is usual. If the sync is still incomplete, give the user the cause and the time of the last complete sync together with the answer.
 
 The copy is not complete. If a message is not found, give the dates that the store has for that chat (`oldest` in `chats`). Do not say that the message does not exist.
 
