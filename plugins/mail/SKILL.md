@@ -55,12 +55,6 @@ mark. `new --account X` checks only X. Mail sets the flag when it sends a
 reply to the message; a reply from another place does not set it, so a
 listed message can still be answered.
 
-Report the mail that needs attention: a person writing to the user, a
-question or request, a deadline, a bill, a security alert, a code, a
-booking or a delivery, or real mail in spam. Give the sender and the point
-in one line each. Skip ads, newsletters and routine notices. If nothing
-needs attention, say so in one line.
-
 Read a message before you report it. Do not guess the point from the
 subject. Read all new INBOX messages of an account in one `read` call, and
 its spam and its robots mail each in another call with `--max-chars 800`;
