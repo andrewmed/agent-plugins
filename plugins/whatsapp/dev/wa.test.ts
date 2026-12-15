@@ -419,6 +419,92 @@ test('withSync: the close waits for the history chunk that downloads, and stops 
   assert.deepEqual(calls, ['emit', 'emit', 'stop', 'flush', 'end'])
 })
 
+const upsert = (...messages: any[]) => ({ type: 'append', messages })
+
+test('messages: stop in the event of a message, not of a protocol message, not of a message with no content and not while a history chunk downloads', () => {
+  const h: any = { started: 0, emitted: 0, stored: 0, stopAfterChunk: false, stopAfterMessage: false, lastMessage: 0, stopped: false }
+  const calls: string[] = []
+  const ev: any = { emit: (event: string) => calls.push(event) }
+  const ws = new EventEmitter()
+  wa.trackHistory(ev, h, () => calls.push('stop'), ws)
+  ws.emit('CB:message', { attrs: {} })
+  assert.ok(h.lastMessage > 0)
+  h.lastMessage = 0
+  ev.emit('messages.upsert', upsert(msg(DM, 'M1', { conversation: 'one' })))
+  assert.ok(h.lastMessage > 0)
+  assert.deepEqual(calls, ['messages.upsert'])
+  h.stopAfterMessage = true
+  ev.emit('messages.upsert', upsert(msg(DM, 'P1', { protocolMessage: { type: 0 } })))
+  ev.emit('messages.upsert', upsert(msg(DM, 'P2', { ephemeralMessage: { message: { protocolMessage: { historySyncNotification: {} } } } })))
+  ev.emit('messages.upsert', upsert(msg(DM, 'S1', undefined)))
+  ev.emit('messages.upsert', upsert())
+  ev.emit('creds.update', { processedHistoryMessages: [{}] })
+  ev.emit('messages.upsert', upsert(msg(DM, 'M2', { conversation: 'two' })))
+  assert.equal(h.stopped, false)
+  ev.emit('messaging-history.set', { messages: [] })
+  ev.emit('messages.upsert', upsert(msg(DM, 'M3', { conversation: 'three' })))
+  assert.deepEqual(calls.slice(-2), ['messages.upsert', 'stop'])
+  ev.emit('messages.upsert', upsert(msg(DM, 'M4', { conversation: 'four' })))
+  assert.equal(calls.filter(c => c === 'stop').length, 1)
+})
+
+test('messages with the real Baileys event buffer: the message of the stop event is in the store before the socket ends', async () => {
+  const B: any = await import('@whiskeysockets/baileys')
+  const { db } = store()
+  const silent: any = { level: 'silent', child: () => silent, trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {} }
+  const ev = B.makeEventBuffer(silent)
+  const h: any = { started: 0, emitted: 0, stored: 0, stopAfterChunk: false, stopAfterMessage: false, lastMessage: 0, stopped: false }
+  let atEnd: string[] | null = null
+  wa.trackHistory(ev, h, () => {
+    ev.flush()
+    atEnd = texts(db)
+    ev.destroy()
+  })
+  ev.process((events: any) => wa.applyEvents(db, events, { history: h }))
+  const upsertMessage = ev.createBufferedFunction(async (m: any) => { ev.emit('messages.upsert', upsert(m)) })
+  ev.buffer()
+  await upsertMessage(msg(DM, 'M1', { conversation: 'one' }))
+  assert.deepEqual(texts(db), [])
+  h.stopAfterMessage = true
+  await upsertMessage(msg(DM, 'M2', { conversation: 'two' }))
+  assert.deepEqual(atEnd, ['M1:text:one', 'M2:text:two'])
+})
+
+test('withSync: the close waits for the event of a message when a message came in the last 2 s, and stops in it', async () => {
+  const { p, db } = store()
+  const calls: string[] = []
+  const conn: any = fakeConn()
+  const ev: any = { emit: () => calls.push('emit'), flush: () => calls.push('flush') }
+  conn.sock.ev = ev
+  conn.sock.end = () => calls.push('end')
+  conn.state.history = { started: 0, emitted: 0, stored: 0, stopAfterChunk: false, stopAfterMessage: false, lastMessage: 0, stopped: false }
+  wa.trackHistory(ev, conn.state.history, () => calls.push('stop'))
+  const t = Date.now()
+  await wa.withSync(p, db, false, async () => {
+    ev.emit('messages.upsert', upsert(msg(DM, 'M1', { conversation: 'one' })))
+    setTimeout(() => ev.emit('messages.upsert', upsert(msg(DM, 'M2', { conversation: 'two' }))), 300)
+  }, async () => conn)
+  assert.ok(Date.now() - t >= 300)
+  assert.deepEqual(calls, ['emit', 'emit', 'stop', 'flush', 'end'])
+})
+
+test('withSync: the close does not wait when no message came in the last 2 s, and waits at most 2 s for a message', async () => {
+  const { p, db } = store()
+  const conn: any = fakeConn()
+  const ev: any = { emit: () => {}, flush: () => {} }
+  conn.sock.ev = ev
+  conn.state.history = { started: 0, emitted: 0, stored: 0, stopAfterChunk: false, stopAfterMessage: false, lastMessage: 0, stopped: false }
+  wa.trackHistory(ev, conn.state.history, () => {})
+  let t = Date.now()
+  await wa.withSync(p, db, false, undefined, async () => conn)
+  assert.ok(Date.now() - t < 1000)
+  t = Date.now()
+  await wa.withSync(p, db, false, async () => { ev.emit('messages.upsert', upsert(msg(DM, 'M1', { conversation: 'one' }))) }, async () => conn)
+  const waited = Date.now() - t
+  assert.ok(waited >= 1900 && waited < 3000, `waited ${waited} ms`)
+  assert.equal(conn.state.history.stopped, false)
+})
+
 function child(code: string) {
   const c = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: ['ignore', 'pipe', 'pipe'] })
   let out = ''

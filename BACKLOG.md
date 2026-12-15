@@ -1,5 +1,29 @@
 # Backlog
 
+## whatsapp: a mark for a message that Baileys cannot decrypt, 2026-12-13
+
+Aim: the agent sees that a chat has a message that the store does not have.
+
+Now: for a message that Baileys cannot decrypt, `messages.upsert` has a message with no content and `messageStubType` `CIPHERTEXT`. `describe` in `plugins/whatsapp/wa.ts` returns `null` for it, so the store gets no row. If the sender does not send the message again and the phone does not answer the placeholder request, the chat shows no sign of the message. Measured behavior: `plugins/whatsapp/dev/NOTES.md`, section of 2026-12-13.
+
+Change: store a row with the kind `not decrypted` and no text for such a message, with its ID, sender and time. A later message with the same ID replaces the row. `read` prints the row as a message that the user must read on the phone. Estimate: 15 lines in `wa.ts`, 25 lines in `dev/wa.test.ts`, 2 lines in `SKILL.md`.
+
+## whatsapp: libsignal prints session records, 2026-12-13
+
+Aim: no Signal key in the output of a command.
+
+Now: `node_modules/libsignal/src/session_record.js` calls `console.info("Closing session:", session)`, `console.info("Opening session:", session)` and `console.info("Removing old closed session:", ...)` with the full session record. The record has the private key of the ratchet and the chain keys of one session with one contact device. The text goes to stdout of `wa.ts`, thus into the transcript of the agent session and, for a session with Mattermost, possibly into a post. It is also the first line of the output, before the `sync:` line. In December 2026 this occurred in 5 or more commands.
+
+Change: in `connect`, before the import of Baileys, replace `console.info` and `console.warn` with a function that prints nothing; `wa.ts` uses only `console.log` and `console.error`. Estimate: 2 lines in `wa.ts`, 5 lines in `dev/wa.test.ts`.
+
+## whatsapp: `complete` while the offline queue works, 2026-12-13
+
+Aim: a sync is `complete` only when Baileys handled each offline node that it got.
+
+Now: `waitSync` in `plugins/whatsapp/wa.ts` returns 2 s after `receivedPendingNotifications` when no history chunk is in work. Baileys emits `receivedPendingNotifications` when the `ib` node with `offline` arrives, and that is before it handles the nodes of the last batch (measured, `plugins/whatsapp/dev/NOTES.md`, section of 2026-12-13). If the last batch needs more than 2 s, the sync is `complete` and the close waits only for the message in work. The other nodes come at the next sync.
+
+Change: in `waitSync`, also wait until `state.history.lastMessage` is 2 s old. Estimate: 1 line in `wa.ts`, 10 lines in `dev/wa.test.ts`, 1 line in `dev/DESIGN.md`.
+
 ## whatsapp: module install before the lock, 2026-11-16
 
 Aim: two calls at the same time after an install do not break the modules.

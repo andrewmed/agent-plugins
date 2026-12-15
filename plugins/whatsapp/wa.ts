@@ -402,11 +402,29 @@ export function applyEvents(db: DatabaseSync, ev: any, state?: any) {
 // the chunks into one event. Count each chunk when its download starts and when its event is made.
 // After stopAfterChunk, stop in the event of the last started chunk: the closed socket then stops
 // the offline queue of Baileys before the next node and its receipt.
-export function trackHistory(ev: any, history: any, stop: () => void) {
+// Baileys also sends the receipt of a message before the event of the message: a close between the two
+// loses the message. A close during the decrypt uses up the key of the message: at the next connection
+// the decrypt fails, and the message comes only if its sender sends it again.
+// After stopAfterMessage, stop in the event of a message: the offline queue then has no node in work.
+// The event of a protocol message or of a message with no content is not such a point, because Baileys
+// handles a protocol message, and can ask the phone for a message with no content, after the event.
+export function trackHistory(ev: any, history: any, stop: () => void, ws?: any) {
+  // A message node waits in the offline queue before its event.
+  ws?.on('CB:message', () => { history.lastMessage = Date.now() })
   const emit = ev.emit.bind(ev)
   ev.emit = (event: string, data: any) => {
     // At each connect, Baileys also sends the full creds, with the old processedHistoryMessages.
     if (event === 'creds.update' && data && Object.keys(data).join() === 'processedHistoryMessages') history.started++
+    if (event === 'messages.upsert') {
+      history.lastMessage = Date.now()
+      const r = emit(event, data)
+      if (history.stopAfterMessage && !history.stopped && history.started <= history.emitted && data?.messages?.length
+        && data.messages.every((m: any) => m?.message && !unwrap(m.message).protocolMessage)) {
+        history.stopped = true
+        stop()
+      }
+      return r
+    }
     if (event !== 'messaging-history.set') return emit(event, data)
     history.emitted++
     const r = emit(event, data)
@@ -420,6 +438,7 @@ export function trackHistory(ev: any, history: any, stop: () => void) {
 
 const historyBusy = (state: any) => !!state.history && state.history.started > state.history.stored
 const historyDownloading = (state: any) => !!state.history && state.history.started > state.history.emitted
+const messagesBusy = (state: any) => !!state.history && Date.now() - state.history.lastMessage < QUIET_MS
 
 // ---------- connection
 
@@ -475,8 +494,8 @@ export async function connect(p: Paths, db: DatabaseSync, link?: { phone?: strin
       shouldSyncHistoryMessage: () => true,
       shouldIgnoreJid: skipJid,
     })
-    state.history = { started: 0, emitted: 0, stored: 0, stopAfterChunk: false, stopped: false }
-    trackHistory(sock.ev, state.history, () => endSock(sock))
+    state.history = { started: 0, emitted: 0, stored: 0, stopAfterChunk: false, stopAfterMessage: false, lastMessage: 0, stopped: false }
+    trackHistory(sock.ev, state.history, () => endSock(sock), sock.ws)
     sock.ev.on('creds.update', auth.saveCreds)
     sock.ev.process(async (events: any) => {
       try { applyEvents(db, events, state) } catch (e: any) { state.error = e.message }
@@ -524,10 +543,11 @@ function endSock(sock: any) {
 
 async function closeSock(conn: any) {
   const state = conn.state
-  if (state && !state.closed && historyDownloading(state)) {
+  if (state && !state.closed && (historyDownloading(state) || messagesBusy(state))) {
     state.history.stopAfterChunk = true
+    state.history.stopAfterMessage = true
     const end = Date.now() + CHUNK_WAIT_MS
-    while (!state.history.stopped && !state.closed && historyDownloading(state) && Date.now() < end) await sleep(100)
+    while (!state.history.stopped && !state.closed && (historyDownloading(state) || messagesBusy(state)) && Date.now() < end) await sleep(100)
   }
   endSock(conn.sock)
 }

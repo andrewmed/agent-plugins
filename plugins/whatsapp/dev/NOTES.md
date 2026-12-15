@@ -105,3 +105,27 @@ Measured, with no network:
 - Test method in `dev/wa.test.ts`: a `globalThis.fetch` that returns a file encrypted with the keys from `B.getMediaKeys(key, 'audio')`, with a MAC of 10 bytes after it. `wa.downloadAudio` and `B.downloadContentFromMessage` gave the same plain file from it.
 
 Not tested: a download of a real voice message, the response of `mmg.whatsapp.net` to the `fetch` of `wa.ts`, the time that WhatsApp keeps a file, and if a view-once voice message comes to a linked device with its key.
+
+## A close while Baileys handles a message, 2026-12-13
+
+Node 26.13.1 on macOS, Baileys 7.0.0-rc13 and libsignal source in `node_modules`.
+
+Report: a session sent the first message of a new chat on 2026-12-11 at 23:27. The contact answered that evening, as the phone shows. The store never got the answer. It got the next two messages of the contact, on 2026-12-13. The last complete sync before the send was 2026-12-05 10:49. From 23:27 to 00:13, 11 syncs gave `incomplete (20 s limit)`, then one gave `complete`. The next sync, on 2026-12-12 at 12:37, also gave `incomplete (20 s limit)`.
+
+From the source:
+
+- `handleMessage` (`Socket/messages-recv.js`) handles a message node in this order: `decrypt()`, `sendReceipt` (the delivery receipt), `upsertMessage`, which emits `messages.upsert`. For a failed decrypt it sends a retry receipt and an acknowledgement with an error, then `upsertMessage` with a message that has no content.
+- `sendReceipt` waits for the write to the socket. `end()` (`Socket/socket.js`) closes the WebSocket, waits for the close, and then calls `ev.destroy()`, which removes the listeners. An event that Baileys emits after that goes to no listener.
+- The offline queue (`Utils/offline-node-processor.js`) checks `isWsOpen` only between two nodes. After `end()`, the node in work continues: the decrypt writes the new session state to the auth folder, and `sendReceipt` then throws, because the socket is closed. WhatsApp keeps the message and sends it again at the next connection.
+- `upsertMessage` (`Socket/chats.js`) emits `messages.upsert` first. For a protocol message it then calls `processMessage`, which handles a revoke, an edit, a history chunk and an answer of the phone. For an answer of the phone to a placeholder request, `processMessage` (`Utils/process-message.js`) emits the `messages.upsert` of the message 500 ms later, with a timer.
+- For a decrypt error with the text `Key used already or never filled`, `handleMessage` sends an acknowledgement with an error and returns: no retry receipt and no event. For each other decrypt error it calls `sendRetryRequest`. With the default `enableRecentMessageCache: true`, `sendRetryRequest` asks the phone for the message 3 s later (`PHONE_REQUEST_DELAY` in `Utils/message-retry-manager.js`), with a timer that stops when the process stops.
+- libsignal writes to the console: `Closing session:` with the full session record, also its private keys, on stdout (`session_record.js`), and `Failed to decrypt message with any known session...` on stderr (`session_cipher.js`). A command with `2>/dev/null` hides the second text.
+
+Measured:
+
+- Two parties with the libsignal module of the plugin, with stores in memory. The first party made the session and sent the first message, as the script does for a new chat. The answer of the second party had type 1 (`msg`). The first decrypt of the answer gave the text. The second decrypt of the same answer gave `SessionError: No matching sessions found for message`; libsignal printed the cause `MessageCounterError: Key used already or never filled`. Thus Baileys takes the path with the retry receipt for a message that it decrypted before, not the path with no retry.
+- One sync with the linked account, with a wrap of `sock.ev.emit` and listeners on `sock.ws`, 3 hours after the sync before it. 13 offline nodes (3 messages, 8 notifications, 1 receipt) came in 3 ms, 26 ms after `open`. The node `ib` with `offline` and `receivedPendingNotifications` came in the same millisecond as the last node, before Baileys handled a node. The first `messages.upsert` came 114 ms later. The 5 `messages.upsert` events came in 44 ms, 9 to 18 ms apart. Thus `receivedPendingNotifications` does not show that the offline queue is empty.
+- With the changed `wa.ts` and the linked account: that sync was `complete`, and the close came 2.05 s after the last message event. A second sync with no offline node was `complete` in 3.5 s, with no wait at the close.
+- Test method in `dev/wa.test.ts`: `B.makeEventBuffer` with a function from `createBufferedFunction` that emits `messages.upsert`, as `upsertMessage` does, and a stop function that calls `flush()` and `destroy()`. The message of the stop event is in the store before `destroy()`.
+
+Not measured: which step lost the message of the report. Baileys had a silent logger, and the session ran the commands with `2>/dev/null`. Not tested: a close in a message event while the offline queue of the real account works, because a failure loses a real message; the time that a retry receipt needs; if the phone of a sender sends a message again after two retry receipts with the count 1.
