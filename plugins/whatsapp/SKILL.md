@@ -44,6 +44,8 @@ The state after `send`:
 - `failed`: WhatsApp refused the message.
 - `unknown`: the script cannot tell. Tell the user to look at the chat on the phone. If the message is not there, the user can approve a new draft.
 
+If `send` gave no state, for example after an interrupt or a rejected tool call, the message can be out. Before you report the result, run `wa.ts drafts` without `--offline`. If the sync state is `skipped (another call holds the lock)`, run it again. The list shows the state of each draft that is not `sent`: a draft that is not in the list is `sent`, and a draft with the state `draft` was not sent.
+
 The script never sends a draft again. An error from `send` that says "the send state is unknown" is the same as `unknown`.
 
 ## Rules
