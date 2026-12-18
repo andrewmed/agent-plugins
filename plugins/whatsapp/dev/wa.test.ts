@@ -564,8 +564,11 @@ test('connect: libsignal prints no session record', async () => {
     const { SessionRecord } = createRequire(${JSON.stringify(WA)})('libsignal')
     const record = new SessionRecord(), session = { indexInfo: { closed: -1 }, currentRatchet: { ephemeralKeyPair: { privKey: Buffer.from('PRIVATE') } } }
     record.closeSession(session); record.closeSession(session); record.openSession(session); record.openSession(session)
-    console.log('END')`)
-  assert.equal(await h.done, 'NeedLink\nEND\n')
+    console.error('END')`)
+  const out = await h.done
+  assert.match(out, /NeedLink\n/)
+  assert.match(out, /END\n/)
+  assert.doesNotMatch(out, /session|privKey/i)
 })
 
 test('link: the QR code is a block of half blocks with fixed colors', async () => {

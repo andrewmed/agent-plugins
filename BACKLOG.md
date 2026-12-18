@@ -1,5 +1,13 @@
 # Backlog
 
+## whatsapp: a send error can show bytes of a sender key, 2026-12-18
+
+Aim: no Signal key in the output of a command.
+
+Now: `sendDraft` in `plugins/whatsapp/wa.ts` stores the `message` of an error of `sendMessage` in the draft, and `draftLines` prints it. For a group, Baileys reads the stored sender key record with `JSON.parse` (`node_modules/@whiskeysockets/baileys/lib/Signal/Group/sender-key-record.js`, `deserialize`). If the record is damaged, the message of the `SyntaxError` has about 20 characters of the record near the fault, for example `Unexpected token '!', ..."a":[67,67,!7,67,67,6"... is not valid JSON`. These characters can be bytes of the chain key or of the private signing key. The peer review of commit 5969c13 measured this with a made-up key in memory. Not seen with the real account.
+
+Change: in `sendDraft`, for a `SyntaxError`, store the name of the error and not its message. Estimate: 1 line in `wa.ts`, 10 lines in `dev/wa.test.ts`.
+
 ## whatsapp: a mark for a message that Baileys cannot decrypt, 2026-12-13
 
 Aim: the agent sees that a chat has a message that the store does not have.
