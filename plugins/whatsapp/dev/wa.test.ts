@@ -557,6 +557,17 @@ test('connect: the socket options give Baileys no message to send again', () => 
   assert.doesNotMatch(options, /getMessage/)
 })
 
+test('connect: libsignal prints no session record', async () => {
+  const { p } = store()
+  const h = child(`import { createRequire } from 'node:module'; import * as wa from ${JSON.stringify(WA)}
+    await wa.connect(wa.paths(${JSON.stringify(p.dir)}), null).catch(e => console.log(e.constructor.name))
+    const { SessionRecord } = createRequire(${JSON.stringify(WA)})('libsignal')
+    const record = new SessionRecord(), session = { indexInfo: { closed: -1 }, currentRatchet: { ephemeralKeyPair: { privKey: Buffer.from('PRIVATE') } } }
+    record.closeSession(session); record.closeSession(session); record.openSession(session); record.openSession(session)
+    console.log('END')`)
+  assert.equal(await h.done, 'NeedLink\nEND\n')
+})
+
 test('link: the QR code is a block of half blocks with fixed colors', async () => {
   const render = await wa.qrRenderer()
   const data = `2@${'A'.repeat(88)},${'B'.repeat(44)},${'C'.repeat(44)},${'D'.repeat(44)},1`

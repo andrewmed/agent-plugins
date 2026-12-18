@@ -476,6 +476,8 @@ export async function clientVersion(B: any, limitMs = VERSION_LIMIT_MS) {
 }
 
 export async function connect(p: Paths, db: DatabaseSync, link?: { phone?: string, onCode: (code: string) => void, onQr: (qr: string) => void }) {
+  // libsignal gives the full session record, with its private keys, to console.info and console.warn.
+  console.info = console.warn = () => {}
   const B: any = await import('@whiskeysockets/baileys')
   const auth = await B.useMultiFileAuthState(p.auth)
   const linked = !!auth.state.creds.account

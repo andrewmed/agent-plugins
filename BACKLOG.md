@@ -8,14 +8,6 @@ Now: for a message that Baileys cannot decrypt, `messages.upsert` has a message 
 
 Change: store a row with the kind `not decrypted` and no text for such a message, with its ID, sender and time. A later message with the same ID replaces the row. `read` prints the row as a message that the user must read on the phone. Estimate: 15 lines in `wa.ts`, 25 lines in `dev/wa.test.ts`, 2 lines in `SKILL.md`.
 
-## whatsapp: libsignal prints session records, 2026-12-13
-
-Aim: no Signal key in the output of a command.
-
-Now: `node_modules/libsignal/src/session_record.js` calls `console.info("Closing session:", session)`, `console.info("Opening session:", session)` and `console.info("Removing old closed session:", ...)` with the full session record. The record has the private key of the ratchet and the chain keys of one session with one contact device. The text goes to stdout of `wa.ts`, thus into the transcript of the agent session and, for a session with Mattermost, possibly into a post. It is also the first line of the output, before the `sync:` line. In December 2026 this occurred in 5 or more commands.
-
-Change: in `connect`, before the import of Baileys, replace `console.info` and `console.warn` with a function that prints nothing; `wa.ts` uses only `console.log` and `console.error`. Estimate: 2 lines in `wa.ts`, 5 lines in `dev/wa.test.ts`.
-
 ## whatsapp: `complete` while the offline queue works, 2026-12-13
 
 Aim: a sync is `complete` only when Baileys handled each offline node that it got.
