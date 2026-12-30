@@ -77,6 +77,20 @@ class CalTest(unittest.TestCase):
         output, _, _ = self.run_cal("list", answers=[answer(200, {"items": [item]})])
         self.assertIn("AB C | has guests | answer of the user: declined", output)
 
+    def test_list_shows_the_notes_only_on_request(self):
+        item = event(description="Floor 3\nhttps://x.y/?a=1&b=2", transparency="transparent")
+        for options, lines in (((), []), (("--notes",), ["notes:", "    Floor 3", "    https://x.y/?a=1&b=2"])):
+            output, _, _ = self.run_cal("list", *options, answers=[answer(200, {"items": [item]})])
+            self.assertTrue(output.splitlines()[1].endswith("Dentist | free"))
+            self.assertEqual(output.splitlines()[2:], lines)
+
+    def test_edit_reads_the_notes_from_stdin_and_prints_the_old_notes(self):
+        with mock.patch.object(sys, "stdin", io.StringIO("Carrer d'Aragó\n$5 `x`\n")):
+            output, _, calls = self.run_cal("edit", "e1", "--notes", "-",
+                                            answers=[answer(200, event(description="old")), answer(200, event())])
+        self.assertEqual(calls[1][2]["json"], {"description": "Carrer d'Aragó\n$5 `x`"})
+        self.assertTrue(output.endswith("notes before:\n    old\n"))
+
     def test_add_with_a_time_takes_one_hour(self):
         _, _, [(method, url, options)] = self.run_cal("add", "Call", "--start", "2026-07-01 9:00", answers=[answer(200, event())])
         self.assertEqual((method, url), ("POST", "https://www.googleapis.com/calendar/v3/calendars/a%40b.c/events"))

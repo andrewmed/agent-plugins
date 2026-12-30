@@ -15,6 +15,9 @@ Use this script and not a Google Calendar connector. The claude.ai connector sen
 - Calculate a weekday from the date of today.
 - `list` without `--to` shows 7 days. For a search, set `--from` and `--to` to a range that can contain the event.
 - `answer of the user: declined` shows that the user does not go to that event. `needsAction` shows an invitation with no answer.
+- `free` shows an event that does not block time in Google Calendar.
+- `--notes` in `edit` replaces the full notes. Read the notes first, with `list --notes` or `show`, and keep the text that stays correct. `edit` prints the notes before the change.
+- Give notes with more than one line or with a quote, `$` or a backtick through stdin: `--notes - <<'EOF'`.
 - For an event that repeats, `list` shows the ID of each occurrence. `edit` and `delete` change only that occurrence.
 - The script does not show or set the alerts of an event. If the user wants an alert, tell the user to set it in Google Calendar.
 

@@ -11,6 +11,7 @@ import pathlib
 import re
 import signal
 import sys
+import textwrap
 import unicodedata
 import urllib.parse
 import zoneinfo
@@ -171,11 +172,19 @@ def line(event, zone):
               if guest.get("self") and guest.get("responseStatus") != "accepted"]
     if event.get("recurringEventId") or event.get("recurrence"):
         parts.append("repeats")
+    if event.get("transparency") == "transparent":
+        parts.append("free")
     return " | ".join(parts)
 
 
+def print_notes(event, title="notes"):
+    if event.get("description"):
+        print(f"{title}:\n{textwrap.indent(clean(event['description'], one_line=False), '    ')}")
+
+
 def text_fields(args):
-    fields = {"summary": args.title, "location": args.location, "description": args.notes}
+    notes = sys.stdin.read().strip() if args.notes == "-" else args.notes
+    fields = {"summary": args.title, "location": args.location, "description": notes}
     return {name: value for name, value in fields.items() if value is not None}
 
 
@@ -200,6 +209,8 @@ def cmd_list(args, calendar):
     print(f"{len(events)} event(s) from {first} to {last}, {calendar.zone.key}")
     for event in events:
         print(line(event, calendar.zone))
+        if args.notes:
+            print_notes(event)
 
 
 def cmd_show(args, calendar):
@@ -212,8 +223,7 @@ def cmd_show(args, calendar):
             print(f"{name}: {clean(value)}")
     for guest in event.get("attendees", []):
         print(f"guest: {clean(guest.get('displayName'))} <{clean(guest.get('email'))}> {guest.get('responseStatus')}")
-    if event.get("description"):
-        print(f"notes:\n{clean(event['description'], one_line=False)}")
+    print_notes(event)
 
 
 def cmd_add(args, calendar):
@@ -244,6 +254,8 @@ def cmd_edit(args, calendar):
     changed = calendar.call("PATCH", args.id, body=body, etag=event["etag"])
     print("before: ", line(event, calendar.zone))
     print("changed:", line(changed, calendar.zone))
+    if args.notes is not None:
+        print_notes(event, "notes before")
 
 
 def cmd_delete(args, calendar):
@@ -261,6 +273,7 @@ def main():
     sub.add_argument("--from", dest="first", metavar="DAY", default="today", help="the first day, default today")
     sub.add_argument("--to", metavar="DAY", help="the last day, default 6 days after the first day")
     sub.add_argument("--search", help="words in the title, the notes, the location or the guests")
+    sub.add_argument("--notes", action="store_true", help="also print the notes of each event")
     sub.set_defaults(run=cmd_list)
 
     sub = commands.add_parser("show", help="all fields of one event")
@@ -272,7 +285,7 @@ def main():
     sub.add_argument("--start", required=True, metavar="WHEN", help=f"{when}; with no time, the event is all-day")
     sub.add_argument("--end", metavar="WHEN", help="default 1 hour after the start; for an all-day event the last day")
     sub.add_argument("--location")
-    sub.add_argument("--notes")
+    sub.add_argument("--notes", help="the full notes, or - to read them from stdin")
     sub.set_defaults(run=cmd_add)
 
     sub = commands.add_parser("edit", help="change an event; an empty text removes --location or --notes")
@@ -281,7 +294,7 @@ def main():
     sub.add_argument("--start", metavar="WHEN", help="without --end, the event keeps its length")
     sub.add_argument("--end", metavar="WHEN")
     sub.add_argument("--location")
-    sub.add_argument("--notes")
+    sub.add_argument("--notes", help="the full notes, or - to read them from stdin")
     sub.set_defaults(run=cmd_edit)
 
     sub = commands.add_parser("delete", help="delete an event")
