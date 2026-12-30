@@ -1,0 +1,13 @@
+{
+  "name": "calendar",
+  "description": "Reads and changes the events of one Google calendar through a service account. It does not invite guests.",
+  "author": {
+    "name": "andrewmed"
+  },
+  "keywords": [
+    "calendar",
+    "google-calendar",
+    "skill"
+  ],
+  "repository": "https://github.com/andrewmed/agent-plugins"
+}

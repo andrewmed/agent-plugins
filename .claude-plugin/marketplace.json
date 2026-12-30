@@ -22,6 +22,11 @@
       "name": "telegram",
       "source": "./plugins/telegram",
       "description": "Searches and reads the Telegram chats of the user, one chat at a time, and sends a draft only after the user approved it."
+    },
+    {
+      "name": "calendar",
+      "source": "./plugins/calendar",
+      "description": "Reads and changes the events of one Google calendar through a service account. It does not invite guests."
     }
   ]
 }
